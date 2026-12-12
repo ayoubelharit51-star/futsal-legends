@@ -19,6 +19,9 @@ var kick_cooldown: float = 0.0
 var anim_time: float = 0.0
 var match_frozen: bool = false
 
+var gk_dive_timer: float = 0.0
+var gk_dive_dir: float = 0.0
+
 var visual_root: Node3D
 var left_leg_pivot: Node3D
 var right_leg_pivot: Node3D
@@ -44,6 +47,20 @@ func _build_visuals() -> void:
 	col.shape = cap
 	col.position = Vector3(0.0, 0.88, 0.0)
 	add_child(col)
+
+	# ظل دائري خفيف للأداء العالي (60 FPS)
+	var shadow := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 0.38
+	disc.bottom_radius = 0.38
+	disc.height = 0.01
+	shadow.mesh = disc
+	shadow.position = Vector3(0.0, 0.015, 0.0)
+	var s_mat := StandardMaterial3D.new()
+	s_mat.albedo_color = Color(0.0, 0.0, 0.0, 0.32)
+	s_mat.transparency = StandardMaterial3D.TRANSPARENCY_ALPHA
+	shadow.material_override = s_mat
+	add_child(shadow)
 
 	visual_root = Node3D.new()
 	add_child(visual_root)
@@ -201,6 +218,8 @@ func _physics_process(delta: float) -> void:
 
 	if match_frozen:
 		velocity = Vector3.ZERO
+		gk_dive_timer = 0.0
+		visual_root.rotation.z = 0.0
 		_animate_body(delta)
 		return
 
@@ -212,7 +231,7 @@ func _physics_process(delta: float) -> void:
 	var speed_scale := 1.0 if is_human_controlled else difficulty_mult
 	var speed := (SPRINT_SPEED if current_input.sprint else BASE_SPEED) * speed_scale
 	if role == "gk":
-		speed = 5.8 * speed_scale
+		speed = (7.8 if gk_dive_timer > 0.0 else 6.2) * speed_scale
 
 	if move_3d.length() > 0.08:
 		var dir := move_3d.normalized()
@@ -236,6 +255,15 @@ func _animate_body(delta: float) -> void:
 	if facing_dir.length() > 0.05:
 		visual_root.rotation.y = atan2(facing_dir.x, facing_dir.z)
 
+	if role == "gk" and gk_dive_timer > 0.0:
+		gk_dive_timer -= delta
+		visual_root.rotation.z = lerpf(visual_root.rotation.z, gk_dive_dir * 1.15, clampf(delta * 14.0, 0.0, 1.0))
+		left_arm_pivot.rotation.x = -2.4
+		right_arm_pivot.rotation.x = -2.4
+		return
+	else:
+		visual_root.rotation.z = move_toward(visual_root.rotation.z, 0.0, delta * 10.0)
+
 	var horiz_speed := Vector2(velocity.x, velocity.z).length()
 	if horiz_speed > 0.35:
 		anim_time += delta * horiz_speed * 2.2
@@ -256,27 +284,27 @@ func _interact_with_ball(delta: float) -> void:
 
 	var to_ball := ball.global_position - global_position
 	var flat_dist := Vector2(to_ball.x, to_ball.z).length()
-	var max_reach := 1.25 if role == "gk" else 1.02
+	var max_reach := (1.55 if gk_dive_timer > 0.0 else 1.28) if role == "gk" else 1.02
 
-	if flat_dist <= max_reach and ball.global_position.y <= 1.85:
+	if flat_dist <= max_reach and ball.global_position.y <= 1.95:
 		ball.set_meta("last_team", team_id)
 
 		if role == "gk":
 			var target_mate := _find_best_pass_target(true)
 			if target_mate != null:
 				var p_dir := (target_mate.global_position - ball.global_position).normalized()
-				ball.kick(p_dir, 10.2, 0.14)
+				ball.kick(p_dir, 10.5, 0.14)
 			else:
-				var clear_dir := Vector3(attack_dir_x, 0.0, signf(ball.global_position.z) * 0.35).normalized()
-				ball.kick(clear_dir, 11.2, 0.22)
+				var clear_dir := Vector3(attack_dir_x, 0.0, clampf(-ball.global_position.z * 0.25, -0.4, 0.4)).normalized()
+				ball.kick(clear_dir, 11.4, 0.22)
 			kick_cooldown = 0.55
 			return
 
 		if current_input.shoot_just_pressed:
-			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.25, 0.25), -1.32, 1.32)
+			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.22, 0.22), -1.30, 1.30)
 			var goal_target := Vector3(attack_dir_x * 18.0, 0.0, aim_z)
 			var shoot_dir := (goal_target - ball.global_position).normalized()
-			var power := 14.8 if is_human_controlled else (13.2 * difficulty_mult)
+			var power := 14.8 if is_human_controlled else (13.4 * difficulty_mult)
 			ball.kick(shoot_dir, power, 0.14)
 			right_leg_pivot.rotation.x = -0.95
 			kick_cooldown = 0.32
@@ -285,13 +313,15 @@ func _interact_with_ball(delta: float) -> void:
 		if current_input.pass_just_pressed:
 			var mate := _find_best_pass_target(false)
 			if mate != null:
-				var lead_pos := mate.global_position + Vector3(attack_dir_x * 1.2, 0.0, 0.0)
+				var lead_pos := mate.global_position + Vector3(attack_dir_x * 1.1, 0.0, 0.0)
+				lead_pos.z = clampf(lead_pos.z, -7.2, 7.2)
 				var pass_dir := (lead_pos - ball.global_position).normalized()
 				var dist := ball.global_position.distance_to(lead_pos)
-				var pass_power := clampf(dist * 0.85, 7.2, 12.5)
+				var pass_power := clampf(dist * 0.85, 7.4, 12.5)
 				ball.kick(pass_dir, pass_power, 0.04)
 			else:
-				ball.kick(facing_dir, 9.5, 0.05)
+				var safe_dir := Vector3(facing_dir.x, 0.0, clampf(facing_dir.z - signf(global_position.z) * 0.35, -0.8, 0.8)).normalized()
+				ball.kick(safe_dir, 9.5, 0.05)
 			right_leg_pivot.rotation.x = -0.65
 			kick_cooldown = 0.28
 			return
@@ -306,22 +336,34 @@ func _find_best_pass_target(allow_any_angle: bool) -> Node3D:
 	var best_mate: Node3D = null
 	var best_score := -999.0
 	for mate in teammates:
-		if mate == self or mate.role == "gk":
+		if mate == self or mate == null or mate.role == "gk":
 			continue
 		var to_mate: Vector3 = mate.global_position - global_position
-		var dist := to_mate.length()
+		var dist: float = to_mate.length()
 		if dist < 2.2 or dist > 24.0:
 			continue
-		var dir := to_mate.normalized()
-		var align := facing_dir.dot(dir)
-		if not allow_any_angle and align < 0.15:
+		var dir: Vector3 = to_mate.normalized()
+		var align: float = facing_dir.dot(dir)
+		if not allow_any_angle and align < 0.10:
 			continue
-		var forward_bonus := (to_mate.x * attack_dir_x) * 0.08
-		var score := align * 2.0 + forward_bonus - (dist * 0.03)
+		var forward_bonus: float = (to_mate.x * attack_dir_x) * 0.08
+		var score: float = align * 2.0 + forward_bonus - (dist * 0.03)
 		if score > best_score:
 			best_score = score
 			best_mate = mate
 	return best_mate
+
+func _get_separation_force() -> Vector3:
+	var sep := Vector3.ZERO
+	for mate in teammates:
+		if mate == self or mate == null:
+			continue
+		var diff: Vector3 = global_position - mate.global_position
+		diff.y = 0.0
+		var d: float = diff.length()
+		if d > 0.01 and d < 2.4:
+			sep += diff.normalized() * ((2.4 - d) / 2.4)
+	return sep
 
 func _update_ai_input() -> void:
 	current_input.reset_triggers()
@@ -330,8 +372,20 @@ func _update_ai_input() -> void:
 		return
 
 	if role == "gk":
+		var incoming_speed: float = ball.linear_velocity.x * (-attack_dir_x)
+		var dist_x: float = absf(ball.global_position.x - global_position.x)
+		if gk_dive_timer <= 0.0 and incoming_speed > 5.8 and dist_x < 9.0 and absf(ball.global_position.z) < 2.4:
+			var dz: float = ball.global_position.z - global_position.z
+			gk_dive_dir = signf(dz) if absf(dz) > 0.12 else 1.0
+			gk_dive_timer = 0.45
+
+		if gk_dive_timer > 0.0:
+			current_input.move_vector = Vector2(0.0, gk_dive_dir)
+			current_input.sprint = true
+			return
+
 		var line_x := -attack_dir_x * 16.6
-		var target_z := clampf(ball.global_position.z, -1.35, 1.35)
+		var target_z := clampf(ball.global_position.z, -1.4, 1.4)
 		var diff := Vector3(line_x - global_position.x, 0.0, target_z - global_position.z)
 		current_input.move_vector = Vector2(diff.x, diff.z).normalized() if diff.length() > 0.15 else Vector2.ZERO
 		current_input.sprint = false
@@ -340,6 +394,7 @@ func _update_ai_input() -> void:
 	var dist_to_ball := global_position.distance_to(ball.global_position)
 	var is_closest := _am_i_closest_outfield_to_ball()
 	var team_has_ball := _does_my_team_have_ball()
+	var sep := _get_separation_force()
 
 	if dist_to_ball <= 1.15:
 		var dist_to_goal := absf((attack_dir_x * 18.0) - global_position.x)
@@ -347,33 +402,35 @@ func _update_ai_input() -> void:
 			current_input.shoot_just_pressed = true
 			current_input.move_vector = Vector2(attack_dir_x, 0.0)
 			return
-		var open_mate := _find_best_pass_target(false)
-		if open_mate != null and randf() < 0.045 * difficulty_mult:
+		var open_mate := _find_best_pass_target(true)
+		if open_mate != null and (absf(global_position.z) > 7.2 or randf() < 0.05 * difficulty_mult):
 			current_input.pass_just_pressed = true
-		var to_goal := Vector3(attack_dir_x * 16.0 - global_position.x, 0.0, -global_position.z * 0.35).normalized()
+		var inward_z := -global_position.z * 0.45
+		var to_goal := Vector3(attack_dir_x * 15.5 - global_position.x, 0.0, inward_z).normalized()
 		current_input.move_vector = Vector2(to_goal.x, to_goal.z)
 		current_input.sprint = dist_to_goal > 12.0
 		return
 
 	if is_closest:
-		var chase := Vector2(ball.global_position.x - global_position.x, ball.global_position.z - global_position.z)
-		current_input.move_vector = chase.normalized() if chase.length() > 0.2 else Vector2.ZERO
+		var chase := Vector3(ball.global_position.x - global_position.x, 0.0, ball.global_position.z - global_position.z)
+		var desired := chase.normalized() + sep * 0.45 if chase.length() > 0.2 else sep
+		current_input.move_vector = Vector2(desired.x, desired.z).normalized() if desired.length() > 0.1 else Vector2.ZERO
 		current_input.sprint = chase.length() > 4.5
 		return
 
 	var ball_shift_x := clampf(ball.global_position.x * 0.45, -8.0, 8.0)
 	var tactical_target := home_anchor + Vector3(ball_shift_x + (attack_dir_x * 3.2 if team_has_ball else -attack_dir_x * 2.5), 0.0, ball.global_position.z * 0.25)
-	tactical_target.x = clampf(tactical_target.x, -15.5, 15.5)
-	tactical_target.z = clampf(tactical_target.z, -7.8, 7.8)
+	tactical_target.x = clampf(tactical_target.x, -15.0, 15.0)
+	tactical_target.z = clampf(tactical_target.z, -7.2, 7.2)
 
-	var to_spot := Vector2(tactical_target.x - global_position.x, tactical_target.z - global_position.z)
-	current_input.move_vector = to_spot.normalized() if to_spot.length() > 0.45 else Vector2.ZERO
+	var to_spot := Vector3(tactical_target.x - global_position.x, 0.0, tactical_target.z - global_position.z) + sep * 1.4
+	current_input.move_vector = Vector2(to_spot.x, to_spot.z).normalized() if to_spot.length() > 0.45 else Vector2.ZERO
 	current_input.sprint = to_spot.length() > 6.5
 
 func _am_i_closest_outfield_to_ball() -> bool:
 	var my_dist := global_position.distance_to(ball.global_position)
 	for mate in teammates:
-		if mate == self or mate.role == "gk" or mate.is_human_controlled:
+		if mate == self or mate == null or mate.role == "gk" or mate.is_human_controlled:
 			continue
 		if mate.global_position.distance_to(ball.global_position) < my_dist:
 			return false
@@ -381,6 +438,6 @@ func _am_i_closest_outfield_to_ball() -> bool:
 
 func _does_my_team_have_ball() -> bool:
 	for mate in teammates:
-		if mate.global_position.distance_to(ball.global_position) < 1.6:
+		if mate != null and mate.global_position.distance_to(ball.global_position) < 1.6:
 			return true
 	return false
