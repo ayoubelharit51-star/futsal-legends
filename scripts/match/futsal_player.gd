@@ -2,20 +2,28 @@ class_name FutsalPlayer
 extends CharacterBody3D
 
 @export var team_id: String = "home"
-@export var role: String = "outfield"
-@export var is_ai: bool = false
+@export var role: String = "fixo"
+@export var is_human_controlled: bool = false
 @export var jersey_color: Color = Color(0.12, 0.45, 0.95)
 @export var attack_dir_x: float = 1.0
 
 var ball: FutsalBall
+var teammates: Array = []
+var opponents: Array = []
+var home_anchor: Vector3 = Vector3.ZERO
+var difficulty_mult: float = 1.0
+
 var current_input: InputState = InputState.new()
 var facing_dir: Vector3 = Vector3.RIGHT
 var kick_cooldown: float = 0.0
 var anim_time: float = 0.0
+var match_frozen: bool = false
 
 var visual_root: Node3D
-var left_leg: MeshInstance3D
-var right_leg: MeshInstance3D
+var left_leg_pivot: Node3D
+var right_leg_pivot: Node3D
+var left_arm_pivot: Node3D
+var right_arm_pivot: Node3D
 var active_ring: MeshInstance3D
 
 const BASE_SPEED := 6.6
@@ -31,10 +39,10 @@ func _ready() -> void:
 func _build_visuals() -> void:
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
-	cap.radius = 0.36
-	cap.height = 1.72
+	cap.radius = 0.35
+	cap.height = 1.76
 	col.shape = cap
-	col.position = Vector3(0.0, 0.86, 0.0)
+	col.position = Vector3(0.0, 0.88, 0.0)
 	add_child(col)
 
 	visual_root = Node3D.new()
@@ -42,78 +50,175 @@ func _build_visuals() -> void:
 
 	var kit_mat := StandardMaterial3D.new()
 	kit_mat.albedo_color = jersey_color
-	kit_mat.roughness = 0.5
+	kit_mat.roughness = 0.45
+
+	var stripe_mat := StandardMaterial3D.new()
+	stripe_mat.albedo_color = Color(0.96, 0.97, 1.0)
 
 	var shorts_mat := StandardMaterial3D.new()
-	shorts_mat.albedo_color = Color(0.12, 0.13, 0.18)
+	shorts_mat.albedo_color = Color(0.10, 0.12, 0.18)
 
 	var skin_mat := StandardMaterial3D.new()
-	skin_mat.albedo_color = Color(0.84, 0.65, 0.50)
+	skin_mat.albedo_color = Color(0.84, 0.64, 0.48)
+
+	var hair_mat := StandardMaterial3D.new()
+	hair_mat.albedo_color = Color(0.12, 0.10, 0.09)
+
+	var boot_mat := StandardMaterial3D.new()
+	boot_mat.albedo_color = Color(0.95, 0.82, 0.15) if team_id == "home" else Color(0.95, 0.95, 0.98)
 
 	var torso := MeshInstance3D.new()
-	var t_mesh := BoxMesh.new()
-	t_mesh.size = Vector3(0.46, 0.58, 0.28)
+	var t_mesh := CapsuleMesh.new()
+	t_mesh.radius = 0.22
+	t_mesh.height = 0.66
 	torso.mesh = t_mesh
-	torso.position = Vector3(0.0, 1.08, 0.0)
+	torso.scale = Vector3(1.15, 1.0, 0.72)
+	torso.position = Vector3(0.0, 1.12, 0.0)
 	torso.material_override = kit_mat
 	visual_root.add_child(torso)
 
+	var chest_stripe := MeshInstance3D.new()
+	var csm := BoxMesh.new()
+	csm.size = Vector3(0.48, 0.11, 0.33)
+	chest_stripe.mesh = csm
+	chest_stripe.position = Vector3(0.0, 1.18, 0.0)
+	chest_stripe.material_override = stripe_mat
+	visual_root.add_child(chest_stripe)
+
+	var pelvis := MeshInstance3D.new()
+	var pm := CapsuleMesh.new()
+	pm.radius = 0.20
+	pm.height = 0.42
+	pelvis.mesh = pm
+	pelvis.rotation_degrees = Vector3(0.0, 0.0, 90.0)
+	pelvis.position = Vector3(0.0, 0.82, 0.0)
+	pelvis.material_override = shorts_mat
+	visual_root.add_child(pelvis)
+
 	var head := MeshInstance3D.new()
 	var h_mesh := SphereMesh.new()
-	h_mesh.radius = 0.17
-	h_mesh.height = 0.34
+	h_mesh.radius = 0.16
+	h_mesh.height = 0.33
 	head.mesh = h_mesh
-	head.position = Vector3(0.0, 1.56, 0.0)
+	head.position = Vector3(0.0, 1.60, 0.0)
 	head.material_override = skin_mat
 	visual_root.add_child(head)
 
-	left_leg = _make_leg(Vector3(-0.12, 0.42, 0.0), shorts_mat)
-	right_leg = _make_leg(Vector3(0.12, 0.42, 0.0), shorts_mat)
-	visual_root.add_child(left_leg)
-	visual_root.add_child(right_leg)
+	var hair := MeshInstance3D.new()
+	var hair_mesh := SphereMesh.new()
+	hair_mesh.radius = 0.168
+	hair_mesh.height = 0.24
+	hair.mesh = hair_mesh
+	hair.position = Vector3(0.0, 1.66, -0.02)
+	hair.material_override = hair_mat
+	visual_root.add_child(hair)
 
-	if not is_ai:
-		active_ring = MeshInstance3D.new()
-		var ring_mesh := TorusMesh.new()
-		ring_mesh.inner_radius = 0.48
-		ring_mesh.outer_radius = 0.58
-		active_ring.mesh = ring_mesh
-		active_ring.position = Vector3(0.0, 0.04, 0.0)
-		var ring_mat := StandardMaterial3D.new()
-		ring_mat.albedo_color = Color(0.98, 0.82, 0.18)
-		ring_mat.emission_enabled = true
-		ring_mat.emission = Color(0.98, 0.82, 0.18)
-		ring_mat.emission_energy_multiplier = 0.7
-		active_ring.material_override = ring_mat
-		add_child(active_ring)
+	left_arm_pivot = _make_arm(Vector3(-0.30, 1.34, 0.0), kit_mat, skin_mat)
+	right_arm_pivot = _make_arm(Vector3(0.30, 1.34, 0.0), kit_mat, skin_mat)
+	visual_root.add_child(left_arm_pivot)
+	visual_root.add_child(right_arm_pivot)
 
-func _make_leg(pos: Vector3, mat: Material) -> MeshInstance3D:
-	var leg := MeshInstance3D.new()
+	left_leg_pivot = _make_leg(Vector3(-0.12, 0.78, 0.0), shorts_mat, kit_mat, boot_mat)
+	right_leg_pivot = _make_leg(Vector3(0.12, 0.78, 0.0), shorts_mat, kit_mat, boot_mat)
+	visual_root.add_child(left_leg_pivot)
+	visual_root.add_child(right_leg_pivot)
+
+	active_ring = MeshInstance3D.new()
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 0.48
+	ring_mesh.outer_radius = 0.60
+	active_ring.mesh = ring_mesh
+	active_ring.position = Vector3(0.0, 0.03, 0.0)
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.albedo_color = Color(1.0, 0.84, 0.15)
+	ring_mat.emission_enabled = true
+	ring_mat.emission = Color(1.0, 0.84, 0.15)
+	ring_mat.emission_energy_multiplier = 0.95
+	active_ring.material_override = ring_mat
+	active_ring.visible = is_human_controlled
+	add_child(active_ring)
+
+func _make_arm(shoulder_pos: Vector3, sleeve_mat: Material, skin_mat: Material) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.position = shoulder_pos
+
+	var sleeve := MeshInstance3D.new()
+	var sm := CapsuleMesh.new()
+	sm.radius = 0.075
+	sm.height = 0.24
+	sleeve.mesh = sm
+	sleeve.position = Vector3(0.0, -0.09, 0.0)
+	sleeve.material_override = sleeve_mat
+	pivot.add_child(sleeve)
+
+	var forearm := MeshInstance3D.new()
+	var fm := CapsuleMesh.new()
+	fm.radius = 0.06
+	fm.height = 0.34
+	forearm.mesh = fm
+	forearm.position = Vector3(0.0, -0.32, 0.03)
+	forearm.material_override = skin_mat
+	pivot.add_child(forearm)
+	return pivot
+
+func _make_leg(hip_pos: Vector3, shorts_mat: Material, sock_mat: Material, boot_mat: Material) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.position = hip_pos
+
+	var thigh := MeshInstance3D.new()
+	var tm := CapsuleMesh.new()
+	tm.radius = 0.095
+	tm.height = 0.38
+	thigh.mesh = tm
+	thigh.position = Vector3(0.0, -0.18, 0.0)
+	thigh.material_override = shorts_mat
+	pivot.add_child(thigh)
+
+	var sock := MeshInstance3D.new()
+	var sm := CapsuleMesh.new()
+	sm.radius = 0.075
+	sm.height = 0.38
+	sock.mesh = sm
+	sock.position = Vector3(0.0, -0.50, 0.0)
+	sock.material_override = sock_mat
+	pivot.add_child(sock)
+
+	var boot := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(0.15, 0.76, 0.16)
-	leg.mesh = bm
-	leg.position = pos
-	leg.material_override = mat
-	return leg
+	bm.size = Vector3(0.14, 0.10, 0.28)
+	boot.mesh = bm
+	boot.position = Vector3(0.0, -0.71, 0.05)
+	boot.material_override = boot_mat
+	pivot.add_child(boot)
+	return pivot
 
 func _physics_process(delta: float) -> void:
+	if active_ring:
+		active_ring.visible = is_human_controlled
+
 	if kick_cooldown > 0.0:
 		kick_cooldown -= delta
 
-	if is_ai:
+	if match_frozen:
+		velocity = Vector3.ZERO
+		_animate_body(delta)
+		return
+
+	if not is_human_controlled:
 		_update_ai_input()
 
 	var move_2d := current_input.move_vector
 	var move_3d := Vector3(move_2d.x, 0.0, move_2d.y)
-	var speed := SPRINT_SPEED if current_input.sprint else BASE_SPEED
+	var speed_scale := 1.0 if is_human_controlled else difficulty_mult
+	var speed := (SPRINT_SPEED if current_input.sprint else BASE_SPEED) * speed_scale
 	if role == "gk":
-		speed = 5.6
+		speed = 5.8 * speed_scale
 
 	if move_3d.length() > 0.08:
 		var dir := move_3d.normalized()
 		velocity.x = dir.x * speed * minf(move_3d.length(), 1.0)
 		velocity.z = dir.z * speed * minf(move_3d.length(), 1.0)
-		facing_dir = facing_dir.lerp(dir, clampf(delta * 14.0, 0.0, 1.0)).normalized()
+		facing_dir = facing_dir.lerp(dir, clampf(delta * 15.0, 0.0, 1.0)).normalized()
 	else:
 		velocity.x = move_toward(velocity.x, 0.0, speed * 8.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, speed * 8.0 * delta)
@@ -133,13 +238,17 @@ func _animate_body(delta: float) -> void:
 
 	var horiz_speed := Vector2(velocity.x, velocity.z).length()
 	if horiz_speed > 0.35:
-		anim_time += delta * horiz_speed * 2.1
-		var swing := sin(anim_time) * 0.55
-		left_leg.rotation.x = swing
-		right_leg.rotation.x = -swing
+		anim_time += delta * horiz_speed * 2.2
+		var swing := sin(anim_time) * 0.62
+		left_leg_pivot.rotation.x = swing
+		right_leg_pivot.rotation.x = -swing
+		left_arm_pivot.rotation.x = -swing * 0.75
+		right_arm_pivot.rotation.x = swing * 0.75
 	else:
-		left_leg.rotation.x = move_toward(left_leg.rotation.x, 0.0, delta * 8.0)
-		right_leg.rotation.x = move_toward(right_leg.rotation.x, 0.0, delta * 8.0)
+		left_leg_pivot.rotation.x = move_toward(left_leg_pivot.rotation.x, 0.0, delta * 9.0)
+		right_leg_pivot.rotation.x = move_toward(right_leg_pivot.rotation.x, 0.0, delta * 9.0)
+		left_arm_pivot.rotation.x = move_toward(left_arm_pivot.rotation.x, 0.0, delta * 9.0)
+		right_arm_pivot.rotation.x = move_toward(right_arm_pivot.rotation.x, 0.0, delta * 9.0)
 
 func _interact_with_ball(delta: float) -> void:
 	if ball == null or kick_cooldown > 0.0:
@@ -147,32 +256,72 @@ func _interact_with_ball(delta: float) -> void:
 
 	var to_ball := ball.global_position - global_position
 	var flat_dist := Vector2(to_ball.x, to_ball.z).length()
-	var max_reach := 1.15 if role == "gk" else 0.98
+	var max_reach := 1.25 if role == "gk" else 1.02
 
 	if flat_dist <= max_reach and ball.global_position.y <= 1.85:
+		ball.set_meta("last_team", team_id)
+
 		if role == "gk":
-			var clear_dir := Vector3(attack_dir_x, 0.0, signf(ball.global_position.z) * 0.45).normalized()
-			ball.kick(clear_dir, 10.5, 0.25)
-			kick_cooldown = 0.5
+			var target_mate := _find_best_pass_target(true)
+			if target_mate != null:
+				var p_dir := (target_mate.global_position - ball.global_position).normalized()
+				ball.kick(p_dir, 10.2, 0.14)
+			else:
+				var clear_dir := Vector3(attack_dir_x, 0.0, signf(ball.global_position.z) * 0.35).normalized()
+				ball.kick(clear_dir, 11.2, 0.22)
+			kick_cooldown = 0.55
 			return
 
 		if current_input.shoot_just_pressed:
-			var goal_target := Vector3(attack_dir_x * 18.0, 0.0, clampf(facing_dir.z * 1.25, -1.25, 1.25))
+			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.25, 0.25), -1.32, 1.32)
+			var goal_target := Vector3(attack_dir_x * 18.0, 0.0, aim_z)
 			var shoot_dir := (goal_target - ball.global_position).normalized()
-			ball.kick(shoot_dir, 14.5, 0.16)
+			var power := 14.8 if is_human_controlled else (13.2 * difficulty_mult)
+			ball.kick(shoot_dir, power, 0.14)
+			right_leg_pivot.rotation.x = -0.95
 			kick_cooldown = 0.32
 			return
 
 		if current_input.pass_just_pressed:
-			ball.kick(facing_dir, 9.2, 0.05)
+			var mate := _find_best_pass_target(false)
+			if mate != null:
+				var lead_pos := mate.global_position + Vector3(attack_dir_x * 1.2, 0.0, 0.0)
+				var pass_dir := (lead_pos - ball.global_position).normalized()
+				var dist := ball.global_position.distance_to(lead_pos)
+				var pass_power := clampf(dist * 0.85, 7.2, 12.5)
+				ball.kick(pass_dir, pass_power, 0.04)
+			else:
+				ball.kick(facing_dir, 9.5, 0.05)
+			right_leg_pivot.rotation.x = -0.65
 			kick_cooldown = 0.28
 			return
 
 		var target_pos := global_position + facing_dir * 0.72
 		target_pos.y = FutsalBall.BALL_RADIUS
-		var pull := (target_pos - ball.global_position) * 14.0
+		var pull := (target_pos - ball.global_position) * 14.5
 		ball.linear_velocity.x = lerpf(ball.linear_velocity.x, pull.x + velocity.x, clampf(delta * 16.0, 0.0, 1.0))
 		ball.linear_velocity.z = lerpf(ball.linear_velocity.z, pull.z + velocity.z, clampf(delta * 16.0, 0.0, 1.0))
+
+func _find_best_pass_target(allow_any_angle: bool) -> Node3D:
+	var best_mate: Node3D = null
+	var best_score := -999.0
+	for mate in teammates:
+		if mate == self or mate.role == "gk":
+			continue
+		var to_mate: Vector3 = mate.global_position - global_position
+		var dist := to_mate.length()
+		if dist < 2.2 or dist > 24.0:
+			continue
+		var dir := to_mate.normalized()
+		var align := facing_dir.dot(dir)
+		if not allow_any_angle and align < 0.15:
+			continue
+		var forward_bonus := (to_mate.x * attack_dir_x) * 0.08
+		var score := align * 2.0 + forward_bonus - (dist * 0.03)
+		if score > best_score:
+			best_score = score
+			best_mate = mate
+	return best_mate
 
 func _update_ai_input() -> void:
 	current_input.reset_triggers()
@@ -184,17 +333,54 @@ func _update_ai_input() -> void:
 		var line_x := -attack_dir_x * 16.6
 		var target_z := clampf(ball.global_position.z, -1.35, 1.35)
 		var diff := Vector3(line_x - global_position.x, 0.0, target_z - global_position.z)
-		if diff.length() > 0.15:
-			current_input.move_vector = Vector2(diff.x, diff.z).normalized()
-		else:
-			current_input.move_vector = Vector2.ZERO
+		current_input.move_vector = Vector2(diff.x, diff.z).normalized() if diff.length() > 0.15 else Vector2.ZERO
 		current_input.sprint = false
-	else:
-		var to_ball := ball.global_position - global_position
-		var flat := Vector2(to_ball.x, to_ball.z)
-		if flat.length() > 0.65:
-			current_input.move_vector = flat.normalized()
-			current_input.sprint = flat.length() > 5.0
-		else:
+		return
+
+	var dist_to_ball := global_position.distance_to(ball.global_position)
+	var is_closest := _am_i_closest_outfield_to_ball()
+	var team_has_ball := _does_my_team_have_ball()
+
+	if dist_to_ball <= 1.15:
+		var dist_to_goal := absf((attack_dir_x * 18.0) - global_position.x)
+		if dist_to_goal < 10.5 and absf(global_position.z) < 5.2:
+			current_input.shoot_just_pressed = true
 			current_input.move_vector = Vector2(attack_dir_x, 0.0)
+			return
+		var open_mate := _find_best_pass_target(false)
+		if open_mate != null and randf() < 0.045 * difficulty_mult:
 			current_input.pass_just_pressed = true
+		var to_goal := Vector3(attack_dir_x * 16.0 - global_position.x, 0.0, -global_position.z * 0.35).normalized()
+		current_input.move_vector = Vector2(to_goal.x, to_goal.z)
+		current_input.sprint = dist_to_goal > 12.0
+		return
+
+	if is_closest:
+		var chase := Vector2(ball.global_position.x - global_position.x, ball.global_position.z - global_position.z)
+		current_input.move_vector = chase.normalized() if chase.length() > 0.2 else Vector2.ZERO
+		current_input.sprint = chase.length() > 4.5
+		return
+
+	var ball_shift_x := clampf(ball.global_position.x * 0.45, -8.0, 8.0)
+	var tactical_target := home_anchor + Vector3(ball_shift_x + (attack_dir_x * 3.2 if team_has_ball else -attack_dir_x * 2.5), 0.0, ball.global_position.z * 0.25)
+	tactical_target.x = clampf(tactical_target.x, -15.5, 15.5)
+	tactical_target.z = clampf(tactical_target.z, -7.8, 7.8)
+
+	var to_spot := Vector2(tactical_target.x - global_position.x, tactical_target.z - global_position.z)
+	current_input.move_vector = to_spot.normalized() if to_spot.length() > 0.45 else Vector2.ZERO
+	current_input.sprint = to_spot.length() > 6.5
+
+func _am_i_closest_outfield_to_ball() -> bool:
+	var my_dist := global_position.distance_to(ball.global_position)
+	for mate in teammates:
+		if mate == self or mate.role == "gk" or mate.is_human_controlled:
+			continue
+		if mate.global_position.distance_to(ball.global_position) < my_dist:
+			return false
+	return true
+
+func _does_my_team_have_ball() -> bool:
+	for mate in teammates:
+		if mate.global_position.distance_to(ball.global_position) < 1.6:
+			return true
+	return false
