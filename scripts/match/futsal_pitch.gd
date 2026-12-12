@@ -9,13 +9,106 @@ const GOAL_WIDTH := 3.0
 const GOAL_HEIGHT := 2.0
 const GOAL_DEPTH := 1.15
 
+var sfx_whistle: AudioStreamPlayer
+var sfx_kick: AudioStreamPlayer
+var sfx_goal: AudioStreamPlayer
+
 func _ready() -> void:
 	_setup_environment()
+	_setup_audio()
 	_build_floor()
 	_build_arena_walls()
 	_build_stadium_stands_and_crowd()
 	_build_goal(-PITCH_LENGTH * 0.5, "away")
 	_build_goal(PITCH_LENGTH * 0.5, "home")
+
+func _setup_audio() -> void:
+	sfx_whistle = AudioStreamPlayer.new()
+	sfx_whistle.stream = _make_whistle_stream()
+	add_child(sfx_whistle)
+
+	sfx_kick = AudioStreamPlayer.new()
+	sfx_kick.stream = _make_kick_stream()
+	add_child(sfx_kick)
+
+	sfx_goal = AudioStreamPlayer.new()
+	sfx_goal.stream = _make_goal_stream()
+	add_child(sfx_goal)
+
+func play_whistle() -> void:
+	if sfx_whistle:
+		sfx_whistle.play()
+
+func play_kick() -> void:
+	if sfx_kick:
+		sfx_kick.pitch_scale = randf_range(0.94, 1.08)
+		sfx_kick.play()
+
+func play_goal() -> void:
+	if sfx_goal:
+		sfx_goal.play()
+
+func _make_whistle_stream() -> AudioStreamWAV:
+	var rate := 22050
+	var dur := 0.36
+	var count := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in range(count):
+		var t := float(i) / float(rate)
+		var env := minf(t * 25.0, 1.0) * minf((dur - t) * 20.0, 1.0)
+		var trill := 1.0 + 0.045 * sin(TAU * 38.0 * t)
+		var wave := sin(TAU * 2760.0 * trill * t)
+		var sample := int(clampf(wave * env * 0.26, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, sample)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	return wav
+
+func _make_kick_stream() -> AudioStreamWAV:
+	var rate := 22050
+	var dur := 0.14
+	var count := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var phase := 0.0
+	for i in range(count):
+		var t := float(i) / float(rate)
+		var freq := lerpf(150.0, 44.0, minf(t / dur, 1.0))
+		phase += TAU * freq / float(rate)
+		var env := exp(-t * 26.0)
+		var wave := sin(phase) * env
+		var sample := int(clampf(wave * 0.45, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, sample)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	return wav
+
+func _make_goal_stream() -> AudioStreamWAV:
+	var rate := 22050
+	var dur := 0.90
+	var count := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var prev := 0.0
+	for i in range(count):
+		var t := float(i) / float(rate)
+		var env := minf(t * 10.0, 1.0) * exp(-maxf(0.0, t - 0.25) * 2.4)
+		var raw_noise := randf_range(-1.0, 1.0)
+		prev = lerpf(prev, raw_noise, 0.22)
+		var chord := (sin(TAU * 261.63 * t) + sin(TAU * 329.63 * t) + sin(TAU * 392.0 * t)) * 0.18
+		var wave := (prev * 0.55 + chord) * env
+		var sample := int(clampf(wave * 0.34, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, sample)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	return wav
 
 func _setup_environment() -> void:
 	var env := Environment.new()
@@ -115,8 +208,13 @@ func _generate_court_texture() -> ImageTexture:
 	_draw_arc(img, 0, h / 2, 152, 5, -PI * 0.5, PI * 0.5, line_color)
 	_draw_arc(img, w - 1, h / 2, 152, 5, PI * 0.5, PI * 1.5, line_color)
 
+	# علامة 6 أمتار
 	img.fill_rect(Rect2i(168, h / 2 - 5, 10, 10), line_color)
 	img.fill_rect(Rect2i(w - 178, h / 2 - 5, 10, 10), line_color)
+
+	# علامة 10 أمتار الرسمية للفوتسال
+	img.fill_rect(Rect2i(284, h / 2 - 4, 8, 8), line_color)
+	img.fill_rect(Rect2i(w - 292, h / 2 - 4, 8, 8), line_color)
 
 	return ImageTexture.create_from_image(img)
 
