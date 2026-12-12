@@ -16,6 +16,8 @@ var away_diff_mult: float = 1.0
 
 var home_score: int = 0
 var away_score: int = 0
+var home_fouls: int = 0
+var away_fouls: int = 0
 var current_half: int = 1
 var half_duration: float = 120.0
 var match_time: float = 120.0
@@ -28,6 +30,7 @@ var oob_cooldown: float = 0.0
 var set_piece_timer: float = 0.0
 var set_piece_spot: Vector3 = Vector3.ZERO
 var set_piece_taker: CharacterBody3D = null
+var set_piece_is_penalty: bool = false
 
 func _show_err(txt: String) -> void:
 	var cl := CanvasLayer.new()
@@ -118,6 +121,7 @@ func _rebuild_teams(h_idx: int, a_idx: int, diff_mult: float) -> void:
 		hp.jersey_color = h_gk_col if i == 0 else h_jersey
 		hp.shorts_color = Color(0.10, 0.12, 0.18) if i == 0 else h_shorts
 		hp.ball_kicked.connect(pitch.play_kick)
+		hp.foul_committed.connect(_on_foul)
 		add_child(hp)
 		home_players.append(hp)
 
@@ -129,6 +133,7 @@ func _rebuild_teams(h_idx: int, a_idx: int, diff_mult: float) -> void:
 		ap.jersey_color = a_gk_col if i == 0 else a_jersey
 		ap.shorts_color = Color(0.10, 0.12, 0.18) if i == 0 else a_shorts
 		ap.ball_kicked.connect(pitch.play_kick)
+		ap.foul_committed.connect(_on_foul)
 		add_child(ap)
 		away_players.append(ap)
 
@@ -180,10 +185,19 @@ func _freeze(f: bool) -> void:
 	for p in away_players:
 		p.match_frozen = f
 
+func _clear_set_piece_state() -> void:
+	set_piece_timer = 0.0
+	set_piece_taker = null
+	set_piece_is_penalty = false
+	hud.update_set_piece_timer(0.0)
+	for p in home_players:
+		p.is_set_piece_taker = false
+	for p in away_players:
+		p.is_set_piece_taker = false
+
 func _open_menu() -> void:
 	is_in_menu = true
-	set_piece_timer = 0.0
-	hud.update_set_piece_timer(0.0)
+	_clear_set_piece_state()
 	_freeze(true)
 	hud.show_menu()
 
@@ -194,19 +208,21 @@ func _start_match(h_idx: int, a_idx: int, diff: int, half_dur_sec: int) -> void:
 
 	home_score = 0
 	away_score = 0
+	home_fouls = 0
+	away_fouls = 0
 	current_half = 1
 	half_duration = float(half_dur_sec)
 	match_time = half_duration
 	oob_cooldown = 0.0
-	set_piece_timer = 0.0
 	is_in_menu = false
 	is_paused = false
 	is_over = false
 
 	_rebuild_teams(home_team_idx, away_team_idx, away_diff_mult)
+	_clear_set_piece_state()
 	hud.hide_banner()
-	hud.update_set_piece_timer(0.0)
 	hud.update_score(0, 0)
+	hud.update_fouls(0, 0)
 	hud.update_half(1)
 	hud.update_timer(match_time)
 	_kickoff()
@@ -220,17 +236,23 @@ func _physics_process(delta: float) -> void:
 	if oob_cooldown > 0.0:
 		oob_cooldown -= delta
 
+	# إدارة عداد الـ 4 ثواني لتنفيذ التماس والركنية
 	if set_piece_timer > 0.0 and not is_paused and not is_in_menu:
-		if ball.global_position.distance_to(set_piece_spot) > 0.65:
-			set_piece_timer = 0.0
-			hud.update_set_piece_timer(0.0)
+		if set_piece_taker == null or not set_piece_taker.is_set_piece_taker or ball.global_position.distance_to(set_piece_spot) > 0.85:
+			_clear_set_piece_state()
 		else:
 			set_piece_timer = maxf(0.0, set_piece_timer - delta)
 			hud.update_set_piece_timer(set_piece_timer)
 			if set_piece_timer <= 0.0:
-				hud.update_set_piece_timer(0.0)
-				if set_piece_taker != null:
-					set_piece_taker.current_input.pass_just_pressed = true
+				var taker_ref = set_piece_taker
+				var was_pen := set_piece_is_penalty
+				_clear_set_piece_state()
+				if taker_ref != null:
+					taker_ref.is_set_piece_taker = true
+					if was_pen:
+						taker_ref.current_input.shoot_just_pressed = true
+					else:
+						taker_ref.current_input.pass_just_pressed = true
 
 	if not is_in_menu and not is_over and not is_paused:
 		match_time = maxf(0.0, match_time - delta)
@@ -239,9 +261,13 @@ func _physics_process(delta: float) -> void:
 			_handle_period_end()
 			return
 
-		_auto_switch_receiver()
-		var has_b := controlled_player.global_position.distance_to(ball.global_position) < 1.55
+		if set_piece_taker == null:
+			_auto_switch_receiver()
+
+		var has_b := controlled_player.global_position.distance_to(ball.global_position) < 1.55 or controlled_player.is_set_piece_taker
 		hud.set_action_mode(has_b)
+
+		_update_second_man_press(has_b)
 
 		controlled_player.current_input.move_vector = hud.input_state.move_vector
 		controlled_player.current_input.sprint = hud.input_state.sprint
@@ -252,7 +278,7 @@ func _physics_process(delta: float) -> void:
 		controlled_player.current_input.shoot_just_pressed = hud.input_state.shoot_just_pressed
 		controlled_player.current_input.shoot_power = hud.input_state.shoot_power
 
-		if oob_cooldown <= 0.0:
+		if oob_cooldown <= 0.0 and set_piece_taker == null:
 			_check_out_of_bounds()
 	else:
 		controlled_player.current_input.move_vector = Vector2.ZERO
@@ -266,10 +292,26 @@ func _physics_process(delta: float) -> void:
 	cam.position = cam.position.lerp(target_cam, clampf(delta * 5.5, 0.0, 1.0))
 	cam.look_at(Vector3(focus.x * 0.85, 0.7, focus.z * 0.55 - 0.8), Vector3.UP)
 
+func _update_second_man_press(has_b: bool) -> void:
+	for p in home_players:
+		p.is_second_presser = false
+	if has_b or not hud.input_state.second_man_press:
+		return
+	var best_presser = null
+	var bd := 999.0
+	for p in home_players:
+		if p == controlled_player or p.role == "gk":
+			continue
+		var d: float = p.global_position.distance_to(ball.global_position)
+		if d < bd:
+			bd = d
+			best_presser = p
+	if best_presser != null:
+		best_presser.is_second_presser = true
+
 func _handle_period_end() -> void:
 	is_paused = true
-	set_piece_timer = 0.0
-	hud.update_set_piece_timer(0.0)
+	_clear_set_piece_state()
 	_freeze(true)
 	pitch.play_whistle()
 
@@ -279,9 +321,12 @@ func _handle_period_end() -> void:
 		if is_in_menu:
 			return
 		current_half = 2
+		home_fouls = 0
+		away_fouls = 0
 		match_time = half_duration
 		hud.hide_banner()
 		hud.update_half(2)
+		hud.update_fouls(0, 0)
 		hud.update_timer(match_time)
 		_apply_half_sides(2)
 		_kickoff()
@@ -311,7 +356,7 @@ func _auto_switch_receiver() -> void:
 			break
 
 func _switch_player() -> void:
-	if controlled_player.global_position.distance_to(ball.global_position) < 1.55:
+	if controlled_player.global_position.distance_to(ball.global_position) < 1.55 or set_piece_taker != null:
 		return
 	var best = controlled_player
 	var bd := 999.0
@@ -321,35 +366,57 @@ func _switch_player() -> void:
 			best = p
 	_select_player(best)
 
+func _on_foul(offender_team: String, spot: Vector3) -> void:
+	if is_paused or is_over or is_in_menu or oob_cooldown > 0.0:
+		return
+	var taker_team := "away" if offender_team == "home" else "home"
+	var is_ten_meter := false
+	if offender_team == "home":
+		home_fouls += 1
+		is_ten_meter = home_fouls >= 6
+	else:
+		away_fouls += 1
+		is_ten_meter = away_fouls >= 6
+	hud.update_fouls(home_fouls, away_fouls)
+
+	if is_ten_meter:
+		var attack_sign := 1.0 if ((taker_team == "home" and current_half == 1) or (taker_team == "away" and current_half == 2)) else -1.0
+		var pen_spot := Vector3(attack_sign * 8.0, 0.25, 0.0)
+		_trigger_set_piece("10M PENALTY!", pen_spot, taker_team, true)
+	else:
+		var safe_spot := Vector3(clampf(spot.x, -15.5, 15.5), 0.25, clampf(spot.z, -7.5, 7.5))
+		_trigger_set_piece("FOUL - FREE KICK", safe_spot, taker_team, false)
+
 func _check_out_of_bounds() -> void:
 	var bp: Vector3 = ball.global_position
 	var last_team: String = ball.get_meta("last_team", "home")
 
-	if absf(bp.z) > 9.18:
-		var spot := Vector3(clampf(bp.x, -16.2, 16.2), 0.25, signf(bp.z) * 8.25)
+	if absf(bp.z) > 9.15:
+		var spot := Vector3(clampf(bp.x, -16.0, 16.0), 0.25, signf(bp.z) * 8.10)
 		var taker_team := "away" if last_team == "home" else "home"
-		_trigger_set_piece("KICK-IN", spot, taker_team)
+		_trigger_set_piece("KICK-IN", spot, taker_team, false)
 		return
 
-	if absf(bp.x) > 18.18 and absf(bp.z) >= 1.55:
+	if absf(bp.x) > 18.15 and absf(bp.z) >= 1.55:
 		var right_goal_owner := "home" if current_half == 1 else "away"
 		var left_goal_owner := "away" if current_half == 1 else "home"
 		if bp.x > 0.0:
 			if last_team == right_goal_owner:
-				_trigger_set_piece("GOAL CLEARANCE", Vector3(15.2, 0.25, 0.0), left_goal_owner)
+				_trigger_set_piece("GOAL CLEARANCE", Vector3(15.2, 0.25, 0.0), left_goal_owner, false)
 			else:
-				_trigger_set_piece("CORNER KICK", Vector3(17.1, 0.25, signf(bp.z) * 8.15), right_goal_owner)
+				_trigger_set_piece("CORNER KICK", Vector3(16.8, 0.25, signf(bp.z) * 8.05), right_goal_owner, false)
 		else:
 			if last_team == left_goal_owner:
-				_trigger_set_piece("GOAL CLEARANCE", Vector3(-15.2, 0.25, 0.0), right_goal_owner)
+				_trigger_set_piece("GOAL CLEARANCE", Vector3(-15.2, 0.25, 0.0), right_goal_owner, false)
 			else:
-				_trigger_set_piece("CORNER KICK", Vector3(-17.1, 0.25, signf(bp.z) * 8.15), left_goal_owner)
+				_trigger_set_piece("CORNER KICK", Vector3(-16.8, 0.25, signf(bp.z) * 8.05), left_goal_owner, false)
 
-func _trigger_set_piece(title: String, spot: Vector3, taker_team: String) -> void:
+func _trigger_set_piece(title: String, spot: Vector3, taker_team: String, is_pen: bool) -> void:
 	if is_paused or is_over:
 		return
 	is_paused = true
-	oob_cooldown = 2.4
+	oob_cooldown = 2.6
+	_clear_set_piece_state()
 	_freeze(true)
 	pitch.play_whistle()
 	hud.show_banner(title)
@@ -371,25 +438,41 @@ func _trigger_set_piece(title: String, spot: Vector3, taker_team: String) -> voi
 			p.global_position = p.home_anchor
 
 	var inward := Vector3(-spot.x * 0.25, 0.0, -spot.z).normalized()
-	if inward.length() < 0.1:
-		inward = Vector3(1.0 if taker_team == "home" else -1.0, 0.0, 0.0)
+	if is_pen or title == "GOAL CLEARANCE" or inward.length() < 0.1:
+		var attack_sign := 1.0 if ((taker_team == "home" and current_half == 1) or (taker_team == "away" and current_half == 2)) else -1.0
+		inward = Vector3(attack_sign, 0.0, 0.0)
 
 	var chosen_taker: CharacterBody3D = null
 	if taker_team == "home":
-		chosen_taker = home_players[0] if title == "GOAL CLEARANCE" else (home_players[2] if spot.z < 0.0 else home_players[3])
-		chosen_taker.global_position = Vector3(spot.x - inward.x * 0.78, 0.1, spot.z - inward.z * 0.78)
+		if title == "GOAL CLEARANCE":
+			chosen_taker = home_players[0]
+		elif is_pen:
+			chosen_taker = home_players[4]
+		else:
+			chosen_taker = home_players[2] if spot.z < 0.0 else home_players[3]
+		chosen_taker.global_position = Vector3(clampf(spot.x - inward.x * 0.72, -17.4, 17.4), 0.1, clampf(spot.z - inward.z * 0.72, -8.4, 8.4))
 		chosen_taker.facing_dir = inward
 		chosen_taker.kick_cooldown = 0.0
 		if chosen_taker.role != "gk":
 			_select_player(chosen_taker)
 	else:
-		chosen_taker = away_players[0] if title == "GOAL CLEARANCE" else (away_players[2] if spot.z < 0.0 else away_players[3])
-		chosen_taker.global_position = Vector3(spot.x - inward.x * 0.78, 0.1, spot.z - inward.z * 0.78)
+		if title == "GOAL CLEARANCE":
+			chosen_taker = away_players[0]
+		elif is_pen:
+			chosen_taker = away_players[4]
+		else:
+			chosen_taker = away_players[2] if spot.z < 0.0 else away_players[3]
+		chosen_taker.global_position = Vector3(clampf(spot.x - inward.x * 0.72, -17.4, 17.4), 0.1, clampf(spot.z - inward.z * 0.72, -8.4, 8.4))
 		chosen_taker.facing_dir = inward
 		chosen_taker.kick_cooldown = 0.0
 
+	chosen_taker.is_set_piece_taker = true
+	chosen_taker.set_piece_inward = inward
+	chosen_taker.set_piece_ai_delay = 0.75
+
 	set_piece_spot = spot
 	set_piece_taker = chosen_taker
+	set_piece_is_penalty = is_pen
 	set_piece_timer = 4.0
 	hud.update_set_piece_timer(4.0)
 
@@ -400,9 +483,8 @@ func _on_goal(goal_side_team: String) -> void:
 	if is_paused or is_over or is_in_menu:
 		return
 	is_paused = true
-	oob_cooldown = 2.5
-	set_piece_timer = 0.0
-	hud.update_set_piece_timer(0.0)
+	oob_cooldown = 2.6
+	_clear_set_piece_state()
 	_freeze(true)
 	pitch.play_goal()
 
