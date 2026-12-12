@@ -8,7 +8,7 @@ signal switch_requested
 class FutsalRadar extends Control:
 	var home_pts: Array = []
 	var away_pts: Array = []
-	var ball_pt: Vector2 = Vector2.ZERO
+	var ball_pt: Vector3 = Vector3.ZERO
 
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
@@ -198,7 +198,6 @@ func _build_main_menu() -> void:
 	title.modulate = Color(1.0, 0.85, 0.18)
 	vbox.add_child(title)
 
-	# صف اختيار المنتخبات بالأعلام
 	var teams_row := HBoxContainer.new()
 	teams_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	teams_row.add_theme_constant_override("separation", 16)
@@ -397,7 +396,6 @@ func _build_in_match_hud() -> void:
 	countdown_label.visible = false
 	hud_overlay.add_child(countdown_label)
 
-	# رادار صغير لتحت فالنص
 	radar = FutsalRadar.new()
 	radar.anchor_left = 0.5
 	radar.anchor_right = 0.5
@@ -451,7 +449,6 @@ func _center_knob() -> void:
 	joy_knob.position = (Vector2(diameter, diameter) - joy_knob.size) * 0.5
 
 func _build_action_buttons() -> void:
-	# شريط قوة التسديد
 	power_bar = ProgressBar.new()
 	power_bar.anchor_left = 1.0
 	power_bar.anchor_right = 1.0
@@ -465,7 +462,6 @@ func _build_action_buttons() -> void:
 	power_bar.visible = false
 	hud_overlay.add_child(power_bar)
 
-	# 4 أزرار احترافية على شكل معين (Diamond)
 	shoot_btn = _make_circle_button("SHOOT", Color(0.92, 0.24, 0.20), Vector2(-132, -132), 98)
 	shoot_btn.button_down.connect(func() -> void:
 		if last_attack_mode:
