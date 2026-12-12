@@ -1,14 +1,13 @@
-class_name MatchManager
 extends Node3D
 
-var pitch: FutsalPitch
-var ball: FutsalBall
-var hud: MatchHUD
+var pitch: Node3D
+var ball: RigidBody3D
+var hud: CanvasLayer
 var cam: Camera3D
 
-var home_players: Array[FutsalPlayer] = []
-var away_players: Array[FutsalPlayer] = []
-var controlled_player: FutsalPlayer
+var home_players: Array = []
+var away_players: Array = []
+var controlled_player: CharacterBody3D
 
 var home_score: int = 0
 var away_score: int = 0
@@ -17,22 +16,58 @@ var is_in_menu: bool = true
 var is_event_pause: bool = false
 var is_match_over: bool = false
 
+func _show_boot_error(msg: String) -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.14, 0.04, 0.06, 1.0)
+	layer.add_child(bg)
+	var lbl := Label.new()
+	lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_font_size_override("font_size", 28)
+	lbl.modulate = Color(1.0, 0.85, 0.2)
+	lbl.text = msg
+	layer.add_child(lbl)
+
 func _ready() -> void:
-	pitch = FutsalPitch.new()
+	var pitch_script := load("res://scripts/match/futsal_pitch.gd")
+	var ball_script := load("res://scripts/match/futsal_ball.gd")
+	var player_script := load("res://scripts/match/futsal_player.gd")
+	var hud_script := load("res://scripts/ui/match_hud.gd")
+
+	var broken: Array[String] = []
+	if pitch_script == null or not pitch_script.can_instantiate():
+		broken.append("scripts/match/futsal_pitch.gd")
+	if ball_script == null or not ball_script.can_instantiate():
+		broken.append("scripts/match/futsal_ball.gd")
+	if player_script == null or not player_script.can_instantiate():
+		broken.append("scripts/match/futsal_player.gd")
+	if hud_script == null or not hud_script.can_instantiate():
+		broken.append("scripts/ui/match_hud.gd")
+
+	if broken.size() > 0:
+		_show_boot_error("ERROR IN FILE:\n\n" + "\n".join(broken))
+		return
+
+	pitch = pitch_script.new()
 	pitch.goal_scored.connect(_on_goal_scored)
 	add_child(pitch)
 
-	ball = FutsalBall.new()
+	ball = ball_script.new()
 	add_child(ball)
 
-	_spawn_teams()
+	_spawn_teams(player_script)
 
 	cam = Camera3D.new()
 	cam.fov = 44.0
 	cam.position = Vector3(0.0, 13.5, 17.5)
 	add_child(cam)
 
-	hud = MatchHUD.new()
+	hud = hud_script.new()
 	hud.start_match_requested.connect(_on_start_match)
 	hud.menu_requested.connect(_on_open_menu)
 	hud.switch_requested.connect(_on_switch_requested)
@@ -41,7 +76,7 @@ func _ready() -> void:
 	_reset_kickoff()
 	_set_all_frozen(true)
 
-func _spawn_teams() -> void:
+func _spawn_teams(player_script: Script) -> void:
 	var home_defs := [
 		{"role": "gk", "col": Color(0.95, 0.55, 0.10), "anchor": Vector3(-16.6, 0.1, 0.0)},
 		{"role": "fixo", "col": Color(0.10, 0.48, 0.96), "anchor": Vector3(-9.5, 0.1, 0.0)},
@@ -58,7 +93,7 @@ func _spawn_teams() -> void:
 	]
 
 	for d in home_defs:
-		var p := FutsalPlayer.new()
+		var p = player_script.new()
 		p.team_id = "home"
 		p.role = d["role"]
 		p.jersey_color = d["col"]
@@ -69,7 +104,7 @@ func _spawn_teams() -> void:
 		home_players.append(p)
 
 	for d in away_defs:
-		var p := FutsalPlayer.new()
+		var p = player_script.new()
 		p.team_id = "away"
 		p.role = d["role"]
 		p.jersey_color = d["col"]
@@ -88,7 +123,7 @@ func _spawn_teams() -> void:
 
 	_set_controlled_player(home_players[4])
 
-func _set_controlled_player(target: FutsalPlayer) -> void:
+func _set_controlled_player(target: CharacterBody3D) -> void:
 	for p in home_players:
 		p.is_human_controlled = (p == target)
 	controlled_player = target
@@ -124,6 +159,9 @@ func _set_all_frozen(frozen: bool) -> void:
 		p.match_frozen = frozen
 
 func _physics_process(delta: float) -> void:
+	if pitch == null or ball == null or hud == null or controlled_player == null:
+		return
+
 	if is_in_menu:
 		_update_camera(delta)
 		return
@@ -165,7 +203,7 @@ func _auto_switch_to_receiver() -> void:
 func _on_switch_requested() -> void:
 	if controlled_player.global_position.distance_to(ball.global_position) < 1.5:
 		return
-	var best: FutsalPlayer = controlled_player
+	var best: CharacterBody3D = controlled_player
 	var best_dist := 999.0
 	for p in home_players:
 		if p.role == "gk":
@@ -212,11 +250,11 @@ func _trigger_set_piece(title: String, spot: Vector3, taker_team: String) -> voi
 	hud.hide_banner()
 	ball.reset_to(spot)
 	if taker_team == "home":
-		var taker := home_players[2] if spot.z < 0.0 else home_players[3]
+		var taker = home_players[2] if spot.z < 0.0 else home_players[3]
 		taker.global_position = spot + Vector3(-0.6, 0.0, 0.0)
 		_set_controlled_player(taker)
 	else:
-		var ai_taker := away_players[2] if spot.z < 0.0 else away_players[3]
+		var ai_taker = away_players[2] if spot.z < 0.0 else away_players[3]
 		ai_taker.global_position = spot + Vector3(0.6, 0.0, 0.0)
 
 	_set_all_frozen(false)
