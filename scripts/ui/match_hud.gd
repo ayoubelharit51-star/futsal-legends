@@ -126,8 +126,8 @@ func show_menu() -> void:
 func show_match() -> void:
 	menu_overlay.visible = false
 	hud_overlay.visible = true
-	var h_data := get_team_data(home_team_idx)
-	var a_data := get_team_data(away_team_idx)
+	var h_data: Dictionary = get_team_data(home_team_idx)
+	var a_data: Dictionary = get_team_data(away_team_idx)
 	home_hud_flag.texture = flag_textures[home_team_idx]
 	away_hud_flag.texture = flag_textures[away_team_idx]
 	home_code_lbl.text = h_data["code"]
@@ -149,10 +149,10 @@ func _draw_flag_line(img: Image, p1: Vector2, p2: Vector2, col: Color) -> void:
 		var pt := p1.lerp(p2, float(i) / float(steps))
 		var cx := int(round(pt.x))
 		var cy := int(round(pt.y))
-		for dx in [-1, 0]:
-			for dy in [-1, 0]:
-				var px := cx + dx
-				var py := cy + dy
+		for dx: int in [-1, 0]:
+			for dy: int in [-1, 0]:
+				var px: int = cx + dx
+				var py: int = cy + dy
 				if px >= 0 and px < w and py >= 0 and py < h:
 					img.set_pixel(px, py, col)
 
@@ -391,7 +391,6 @@ func _build_in_match_hud() -> void:
 	top_panel.add_child(hbox)
 	hud_overlay.add_child(top_panel)
 
-	# شريط الأخطاء المتراكمة للفوتسال (6 أخطاء = ضربة 10 أمتار)
 	var fouls_panel := PanelContainer.new()
 	fouls_panel.anchor_left = 0.5
 	fouls_panel.anchor_right = 0.5
