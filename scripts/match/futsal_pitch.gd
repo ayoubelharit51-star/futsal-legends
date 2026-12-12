@@ -23,7 +23,7 @@ func _setup_environment() -> void:
 	env.background_color = Color(0.08, 0.13, 0.24)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.85, 0.90, 1.0)
-	env.ambient_light_energy = 0.78
+	env.ambient_light_energy = 0.72
 
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
@@ -31,15 +31,15 @@ func _setup_environment() -> void:
 
 	var main_light := DirectionalLight3D.new()
 	main_light.rotation_degrees = Vector3(-58.0, -25.0, 0.0)
-	main_light.light_energy = 1.25
-	main_light.shadow_enabled = true
-	main_light.shadow_bias = 0.04
+	main_light.light_energy = 1.15
+	main_light.shadow_enabled = false
 	add_child(main_light)
 
 	var fill_light := DirectionalLight3D.new()
 	fill_light.rotation_degrees = Vector3(-45.0, 145.0, 0.0)
-	fill_light.light_energy = 0.48
+	fill_light.light_energy = 0.45
 	fill_light.light_color = Color(0.75, 0.88, 1.0)
+	fill_light.shadow_enabled = false
 	add_child(fill_light)
 
 func _build_floor() -> void:
