@@ -1,13 +1,16 @@
 class_name FutsalPlayer
 extends CharacterBody3D
 
+signal ball_kicked
+
 @export var team_id: String = "home"
 @export var role: String = "fixo"
 @export var is_human_controlled: bool = false
-@export var jersey_color: Color = Color(0.12, 0.45, 0.95)
+@export var jersey_color: Color = Color(0.80, 0.12, 0.16)
+@export var shorts_color: Color = Color(0.08, 0.46, 0.22)
 @export var attack_dir_x: float = 1.0
 
-var ball: FutsalBall
+var ball: RigidBody3D
 var teammates: Array = []
 var opponents: Array = []
 var home_anchor: Vector3 = Vector3.ZERO
@@ -16,6 +19,9 @@ var difficulty_mult: float = 1.0
 var current_input: InputState = InputState.new()
 var facing_dir: Vector3 = Vector3.RIGHT
 var kick_cooldown: float = 0.0
+var skill_timer: float = 0.0
+var skill_cooldown: float = 0.0
+var tackle_timer: float = 0.0
 var anim_time: float = 0.0
 var match_frozen: bool = false
 
@@ -28,6 +34,7 @@ var right_leg_pivot: Node3D
 var left_arm_pivot: Node3D
 var right_arm_pivot: Node3D
 var active_ring: MeshInstance3D
+var aim_arrow: Node3D
 
 const BASE_SPEED := 6.6
 const SPRINT_SPEED := 9.0
@@ -48,7 +55,6 @@ func _build_visuals() -> void:
 	col.position = Vector3(0.0, 0.88, 0.0)
 	add_child(col)
 
-	# ظل دائري خفيف للأداء العالي (60 FPS)
 	var shadow := MeshInstance3D.new()
 	var disc := CylinderMesh.new()
 	disc.top_radius = 0.38
@@ -73,7 +79,8 @@ func _build_visuals() -> void:
 	stripe_mat.albedo_color = Color(0.96, 0.97, 1.0)
 
 	var shorts_mat := StandardMaterial3D.new()
-	shorts_mat.albedo_color = Color(0.10, 0.12, 0.18)
+	shorts_mat.albedo_color = shorts_color
+	shorts_mat.roughness = 0.5
 
 	var skin_mat := StandardMaterial3D.new()
 	skin_mat.albedo_color = Color(0.84, 0.64, 0.48)
@@ -155,6 +162,35 @@ func _build_visuals() -> void:
 	active_ring.visible = is_human_controlled
 	add_child(active_ring)
 
+	# سهم توجيه ذهبي تحت اللاعب المتحكم به
+	aim_arrow = Node3D.new()
+	aim_arrow.position = Vector3(0.0, 0.035, 0.0)
+	aim_arrow.visible = is_human_controlled
+	var arrow_mat := StandardMaterial3D.new()
+	arrow_mat.albedo_color = Color(1.0, 0.92, 0.25, 0.9)
+	arrow_mat.transparency = StandardMaterial3D.TRANSPARENCY_ALPHA
+	arrow_mat.emission_enabled = true
+	arrow_mat.emission = Color(1.0, 0.85, 0.15)
+	arrow_mat.emission_energy_multiplier = 0.8
+
+	var shaft := MeshInstance3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.10, 0.01, 0.45)
+	shaft.mesh = sm
+	shaft.position = Vector3(0.0, 0.0, 0.82)
+	shaft.material_override = arrow_mat
+	aim_arrow.add_child(shaft)
+
+	var tip := MeshInstance3D.new()
+	var tm := PrismMesh.new()
+	tm.size = Vector3(0.28, 0.28, 0.02)
+	tip.mesh = tm
+	tip.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	tip.position = Vector3(0.0, 0.0, 1.12)
+	tip.material_override = arrow_mat
+	aim_arrow.add_child(tip)
+	add_child(aim_arrow)
+
 func _make_arm(shoulder_pos: Vector3, sleeve_mat: Material, skin_mat: Material) -> Node3D:
 	var pivot := Node3D.new()
 	pivot.position = shoulder_pos
@@ -212,19 +248,40 @@ func _make_leg(hip_pos: Vector3, shorts_mat: Material, sock_mat: Material, boot_
 func _physics_process(delta: float) -> void:
 	if active_ring:
 		active_ring.visible = is_human_controlled
+	if aim_arrow:
+		aim_arrow.visible = is_human_controlled and role != "gk"
 
 	if kick_cooldown > 0.0:
 		kick_cooldown -= delta
+	if skill_cooldown > 0.0:
+		skill_cooldown -= delta
+	if skill_timer > 0.0:
+		skill_timer -= delta
+	if tackle_timer > 0.0:
+		tackle_timer -= delta
 
 	if match_frozen:
 		velocity = Vector3.ZERO
 		gk_dive_timer = 0.0
+		skill_timer = 0.0
+		tackle_timer = 0.0
 		visual_root.rotation.z = 0.0
 		_animate_body(delta)
 		return
 
 	if not is_human_controlled:
 		_update_ai_input()
+
+	if current_input.skill_just_pressed and skill_cooldown <= 0.0 and role != "gk":
+		skill_timer = 0.34
+		skill_cooldown = 0.90
+
+	if current_input.tackle_just_pressed and tackle_timer <= 0.0 and role != "gk":
+		tackle_timer = 0.28
+		if ball != null:
+			var to_b := Vector3(ball.global_position.x - global_position.x, 0.0, ball.global_position.z - global_position.z)
+			if to_b.length() > 0.15:
+				facing_dir = to_b.normalized()
 
 	var move_2d := current_input.move_vector
 	var move_3d := Vector3(move_2d.x, 0.0, move_2d.y)
@@ -233,7 +290,15 @@ func _physics_process(delta: float) -> void:
 	if role == "gk":
 		speed = (7.8 if gk_dive_timer > 0.0 else 6.2) * speed_scale
 
-	if move_3d.length() > 0.08:
+	if tackle_timer > 0.0:
+		velocity.x = facing_dir.x * 11.2
+		velocity.z = facing_dir.z * 11.2
+	elif skill_timer > 0.0:
+		var side := Vector3(-facing_dir.z, 0.0, facing_dir.x)
+		var burst := (facing_dir * 1.15 + side * 0.65).normalized()
+		velocity.x = burst.x * 10.6
+		velocity.z = burst.z * 10.6
+	elif move_3d.length() > 0.08:
 		var dir := move_3d.normalized()
 		velocity.x = dir.x * speed * minf(move_3d.length(), 1.0)
 		velocity.z = dir.z * speed * minf(move_3d.length(), 1.0)
@@ -253,7 +318,10 @@ func _physics_process(delta: float) -> void:
 
 func _animate_body(delta: float) -> void:
 	if facing_dir.length() > 0.05:
-		visual_root.rotation.y = atan2(facing_dir.x, facing_dir.z)
+		var yaw := atan2(facing_dir.x, facing_dir.z)
+		visual_root.rotation.y = yaw
+		if aim_arrow:
+			aim_arrow.rotation.y = yaw
 
 	if role == "gk" and gk_dive_timer > 0.0:
 		gk_dive_timer -= delta
@@ -261,6 +329,8 @@ func _animate_body(delta: float) -> void:
 		left_arm_pivot.rotation.x = -2.4
 		right_arm_pivot.rotation.x = -2.4
 		return
+	elif skill_timer > 0.0:
+		visual_root.rotation.z = sin(skill_timer * 22.0) * 0.35
 	else:
 		visual_root.rotation.z = move_toward(visual_root.rotation.z, 0.0, delta * 10.0)
 
@@ -284,50 +354,92 @@ func _interact_with_ball(delta: float) -> void:
 
 	var to_ball := ball.global_position - global_position
 	var flat_dist := Vector2(to_ball.x, to_ball.z).length()
-	var max_reach := (1.55 if gk_dive_timer > 0.0 else 1.28) if role == "gk" else 1.02
+	var max_reach := 1.05
+	if role == "gk":
+		max_reach = 1.60 if gk_dive_timer > 0.0 else 1.38
+	elif tackle_timer > 0.0:
+		max_reach = 1.50
 
 	if flat_dist <= max_reach and ball.global_position.y <= 1.95:
 		ball.set_meta("last_team", team_id)
 
+		# رمية الحارس السريعة لزميل مفتوح
 		if role == "gk":
 			var target_mate := _find_best_pass_target(true)
 			if target_mate != null:
 				var p_dir := (target_mate.global_position - ball.global_position).normalized()
-				ball.kick(p_dir, 10.5, 0.14)
+				ball.kick(p_dir, 10.8, 0.14)
 			else:
 				var clear_dir := Vector3(attack_dir_x, 0.0, clampf(-ball.global_position.z * 0.25, -0.4, 0.4)).normalized()
-				ball.kick(clear_dir, 11.4, 0.22)
+				ball.kick(clear_dir, 11.6, 0.22)
+			ball_kicked.emit()
 			kick_cooldown = 0.55
 			return
 
+		# افتكاك الكرة في الدفاع
+		if tackle_timer > 0.0:
+			tackle_timer = 0.0
+			var poke_dir := facing_dir.normalized()
+			ball.kick(poke_dir, 7.6, 0.03)
+			right_leg_pivot.rotation.x = -0.85
+			ball_kicked.emit()
+			kick_cooldown = 0.30
+			return
+
+		# تسديدة بقوة متغيرة حسب شريط القوة
 		if current_input.shoot_just_pressed:
-			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.22, 0.22), -1.30, 1.30)
+			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.20, 0.20), -1.30, 1.30)
 			var goal_target := Vector3(attack_dir_x * 18.0, 0.0, aim_z)
 			var shoot_dir := (goal_target - ball.global_position).normalized()
-			var power := 14.8 if is_human_controlled else (13.4 * difficulty_mult)
-			ball.kick(shoot_dir, power, 0.14)
+			var pwr_ratio := clampf(current_input.shoot_power, 0.45, 1.0) if is_human_controlled else 0.78
+			var power := lerpf(11.4, 16.4, pwr_ratio) * (1.0 if is_human_controlled else difficulty_mult)
+			var loft := lerpf(0.06, 0.20, pwr_ratio)
+			ball.kick(shoot_dir, power, loft)
 			right_leg_pivot.rotation.x = -0.95
+			ball_kicked.emit()
 			kick_cooldown = 0.32
 			return
 
-		if current_input.pass_just_pressed:
+		# تمريرة بينية في المساحة أمام الزميل
+		if current_input.through_just_pressed:
 			var mate := _find_best_pass_target(false)
 			if mate != null:
-				var lead_pos := mate.global_position + Vector3(attack_dir_x * 1.1, 0.0, 0.0)
-				lead_pos.z = clampf(lead_pos.z, -7.2, 7.2)
-				var pass_dir := (lead_pos - ball.global_position).normalized()
-				var dist := ball.global_position.distance_to(lead_pos)
-				var pass_power := clampf(dist * 0.85, 7.4, 12.5)
+				var space_pos := mate.global_position + Vector3(attack_dir_x * 3.8, 0.0, 0.0)
+				space_pos.x = clampf(space_pos.x, -16.8, 16.8)
+				space_pos.z = clampf(space_pos.z, -7.8, 7.8)
+				var pass_dir := (space_pos - ball.global_position).normalized()
+				var dist := ball.global_position.distance_to(space_pos)
+				var pass_power := clampf(dist * 0.90, 8.2, 13.8)
 				ball.kick(pass_dir, pass_power, 0.04)
 			else:
-				var safe_dir := Vector3(facing_dir.x, 0.0, clampf(facing_dir.z - signf(global_position.z) * 0.35, -0.8, 0.8)).normalized()
-				ball.kick(safe_dir, 9.5, 0.05)
-			right_leg_pivot.rotation.x = -0.65
+				ball.kick(facing_dir, 11.2, 0.04)
+			right_leg_pivot.rotation.x = -0.72
+			ball_kicked.emit()
 			kick_cooldown = 0.28
 			return
 
-		var target_pos := global_position + facing_dir * 0.72
-		target_pos.y = FutsalBall.BALL_RADIUS
+		# تمريرة قصيرة لقدم الزميل
+		if current_input.pass_just_pressed:
+			var mate := _find_best_pass_target(false)
+			if mate != null:
+				var lead_pos := mate.global_position + Vector3(attack_dir_x * 0.9, 0.0, 0.0)
+				lead_pos.z = clampf(lead_pos.z, -7.4, 7.4)
+				var pass_dir := (lead_pos - ball.global_position).normalized()
+				var dist := ball.global_position.distance_to(lead_pos)
+				var pass_power := clampf(dist * 0.85, 7.4, 12.2)
+				ball.kick(pass_dir, pass_power, 0.03)
+			else:
+				var safe_dir := Vector3(facing_dir.x, 0.0, clampf(facing_dir.z - signf(global_position.z) * 0.35, -0.8, 0.8)).normalized()
+				ball.kick(safe_dir, 9.5, 0.04)
+			right_leg_pivot.rotation.x = -0.65
+			ball_kicked.emit()
+			kick_cooldown = 0.28
+			return
+
+		# مراوغة سلسة بالكرة
+		var dribble_offset := 0.85 if skill_timer > 0.0 else 0.72
+		var target_pos := global_position + facing_dir * dribble_offset
+		target_pos.y = 0.19
 		var pull := (target_pos - ball.global_position) * 14.5
 		ball.linear_velocity.x = lerpf(ball.linear_velocity.x, pull.x + velocity.x, clampf(delta * 16.0, 0.0, 1.0))
 		ball.linear_velocity.z = lerpf(ball.linear_velocity.z, pull.z + velocity.z, clampf(delta * 16.0, 0.0, 1.0))
@@ -344,7 +456,7 @@ func _find_best_pass_target(allow_any_angle: bool) -> Node3D:
 			continue
 		var dir: Vector3 = to_mate.normalized()
 		var align: float = facing_dir.dot(dir)
-		if not allow_any_angle and align < 0.10:
+		if not allow_any_angle and align < 0.05:
 			continue
 		var forward_bonus: float = (to_mate.x * attack_dir_x) * 0.08
 		var score: float = align * 2.0 + forward_bonus - (dist * 0.03)
@@ -416,6 +528,8 @@ func _update_ai_input() -> void:
 		var desired := chase.normalized() + sep * 0.45 if chase.length() > 0.2 else sep
 		current_input.move_vector = Vector2(desired.x, desired.z).normalized() if desired.length() > 0.1 else Vector2.ZERO
 		current_input.sprint = chase.length() > 4.5
+		if dist_to_ball < 1.75 and randf() < 0.06 * difficulty_mult:
+			current_input.tackle_just_pressed = true
 		return
 
 	var ball_shift_x := clampf(ball.global_position.x * 0.45, -8.0, 8.0)
