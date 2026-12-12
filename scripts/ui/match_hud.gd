@@ -9,20 +9,28 @@ class FutsalRadar extends Control:
 	var home_pts: Array = []
 	var away_pts: Array = []
 	var ball_pt: Vector3 = Vector3.ZERO
+	var home_col: Color = Color(0.80, 0.12, 0.16)
+	var away_col: Color = Color(0.96, 0.80, 0.10)
 
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
-		draw_rect(rect, Color(0.05, 0.14, 0.28, 0.82), true)
+		draw_rect(rect, Color(0.05, 0.14, 0.28, 0.84), true)
 		draw_rect(rect, Color(0.35, 0.78, 1.0, 0.75), false, 2.0)
 		var mid_x := size.x * 0.5
 		draw_line(Vector2(mid_x, 0.0), Vector2(mid_x, size.y), Color(1.0, 1.0, 1.0, 0.45), 1.5)
 		draw_arc(Vector2(mid_x, size.y * 0.5), size.y * 0.22, 0.0, TAU, 24, Color(1.0, 1.0, 1.0, 0.45), 1.5)
 
 		for p in home_pts:
-			draw_circle(_map_pos(p), 4.0, Color(0.20, 0.65, 1.0))
+			var pt := _map_pos(p)
+			draw_circle(pt, 5.2, Color(0.04, 0.06, 0.12))
+			draw_circle(pt, 3.8, home_col)
 		for p in away_pts:
-			draw_circle(_map_pos(p), 4.0, Color(0.96, 0.26, 0.28))
-		draw_circle(_map_pos(ball_pt), 3.5, Color(1.0, 0.92, 0.20))
+			var pt := _map_pos(p)
+			draw_circle(pt, 5.2, Color(0.04, 0.06, 0.12))
+			draw_circle(pt, 3.8, away_col)
+		var bpt := _map_pos(ball_pt)
+		draw_circle(bpt, 4.5, Color(0.04, 0.06, 0.12))
+		draw_circle(bpt, 3.2, Color(1.0, 1.0, 1.0))
 
 	func _map_pos(world_pos: Vector3) -> Vector2:
 		var nx := clampf((world_pos.x + 18.0) / 36.0, 0.04, 0.96)
@@ -64,6 +72,7 @@ var away_hud_flag: TextureRect
 var home_code_lbl: Label
 var away_code_lbl: Label
 var score_label: Label
+var fouls_label: Label
 var half_label: Label
 var timer_label: Label
 var fps_label: Label
@@ -112,54 +121,80 @@ func show_menu() -> void:
 	power_bar.visible = false
 	input_state.move_vector = Vector2.ZERO
 	input_state.sprint = false
+	input_state.second_man_press = false
 
 func show_match() -> void:
 	menu_overlay.visible = false
 	hud_overlay.visible = true
+	var h_data := get_team_data(home_team_idx)
+	var a_data := get_team_data(away_team_idx)
 	home_hud_flag.texture = flag_textures[home_team_idx]
 	away_hud_flag.texture = flag_textures[away_team_idx]
-	home_code_lbl.text = TEAMS[home_team_idx]["code"]
-	away_code_lbl.text = TEAMS[away_team_idx]["code"]
+	home_code_lbl.text = h_data["code"]
+	away_code_lbl.text = a_data["code"]
+	if radar:
+		radar.home_col = h_data["jersey"]
+		radar.away_col = a_data["jersey"]
 
 func _generate_all_flags() -> void:
 	flag_textures.clear()
 	for i in range(TEAMS.size()):
 		flag_textures.append(_build_flag_texture(TEAMS[i]["code"]))
 
+func _draw_flag_line(img: Image, p1: Vector2, p2: Vector2, col: Color) -> void:
+	var steps := 36
+	var w := img.get_width()
+	var h := img.get_height()
+	for i in range(steps + 1):
+		var pt := p1.lerp(p2, float(i) / float(steps))
+		var cx := int(round(pt.x))
+		var cy := int(round(pt.y))
+		for dx in [-1, 0]:
+			for dy in [-1, 0]:
+				var px := cx + dx
+				var py := cy + dy
+				if px >= 0 and px < w and py >= 0 and py < h:
+					img.set_pixel(px, py, col)
+
 func _build_flag_texture(code: String) -> ImageTexture:
-	var w := 48
-	var h := 32
+	var w := 60
+	var h := 40
 	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	if code == "MAR":
 		img.fill(Color(0.76, 0.10, 0.15))
-		var green := Color(0.0, 0.42, 0.20)
-		img.fill_rect(Rect2i(18, 14, 12, 3), green)
-		img.fill_rect(Rect2i(22, 10, 4, 12), green)
-		img.fill_rect(Rect2i(20, 12, 8, 8), green)
+		var green := Color(0.0, 0.45, 0.22)
+		var pts: Array[Vector2] = []
+		for k in range(5):
+			var ang := -PI * 0.5 + float(k) * TAU / 5.0
+			pts.append(Vector2(30.0 + cos(ang) * 11.5, 20.0 + sin(ang) * 11.5))
+		for k in range(5):
+			_draw_flag_line(img, pts[k], pts[(k + 2) % 5], green)
 	elif code == "BRA":
 		img.fill(Color(0.0, 0.60, 0.24))
 		var yellow := Color(0.98, 0.84, 0.05)
-		for y in range(4, h - 4):
-			var span := int((1.0 - absf(float(y) - 16.0) / 12.0) * 18.0)
-			img.fill_rect(Rect2i(24 - span, y, span * 2, 1), yellow)
-		img.fill_rect(Rect2i(20, 12, 8, 8), Color(0.05, 0.18, 0.56))
+		for y in range(5, h - 5):
+			var span := int((1.0 - absf(float(y) - 20.0) / 15.0) * 23.0)
+			img.fill_rect(Rect2i(30 - span, y, span * 2, 1), yellow)
+		img.fill_rect(Rect2i(24, 14, 12, 12), Color(0.05, 0.18, 0.56))
+		img.fill_rect(Rect2i(24, 19, 12, 2), Color(0.98, 0.98, 0.98))
 	elif code == "ESP":
-		img.fill_rect(Rect2i(0, 0, w, 8), Color(0.78, 0.10, 0.14))
-		img.fill_rect(Rect2i(0, 8, w, 16), Color(0.98, 0.76, 0.05))
-		img.fill_rect(Rect2i(0, 24, w, 8), Color(0.78, 0.10, 0.14))
+		img.fill_rect(Rect2i(0, 0, w, 10), Color(0.78, 0.10, 0.14))
+		img.fill_rect(Rect2i(0, 10, w, 20), Color(0.98, 0.76, 0.05))
+		img.fill_rect(Rect2i(0, 30, w, 10), Color(0.78, 0.10, 0.14))
+		img.fill_rect(Rect2i(14, 15, 6, 10), Color(0.78, 0.10, 0.14))
 	elif code == "POR":
-		img.fill_rect(Rect2i(0, 0, 19, h), Color(0.0, 0.42, 0.20))
-		img.fill_rect(Rect2i(19, 0, w - 19, h), Color(0.80, 0.10, 0.14))
-		img.fill_rect(Rect2i(16, 12, 6, 8), Color(0.98, 0.82, 0.12))
+		img.fill_rect(Rect2i(0, 0, 24, h), Color(0.0, 0.42, 0.20))
+		img.fill_rect(Rect2i(24, 0, w - 24, h), Color(0.80, 0.10, 0.14))
+		img.fill_rect(Rect2i(20, 15, 8, 10), Color(0.98, 0.82, 0.12))
 	elif code == "FRA":
-		img.fill_rect(Rect2i(0, 0, 16, h), Color(0.05, 0.18, 0.62))
-		img.fill_rect(Rect2i(16, 0, 16, h), Color(0.98, 0.98, 0.99))
-		img.fill_rect(Rect2i(32, 0, 16, h), Color(0.84, 0.12, 0.18))
+		img.fill_rect(Rect2i(0, 0, 20, h), Color(0.05, 0.18, 0.62))
+		img.fill_rect(Rect2i(20, 0, 20, h), Color(0.98, 0.98, 0.99))
+		img.fill_rect(Rect2i(40, 0, 20, h), Color(0.84, 0.12, 0.18))
 	else:
-		img.fill_rect(Rect2i(0, 0, w, 10), Color(0.42, 0.72, 0.96))
-		img.fill_rect(Rect2i(0, 10, w, 12), Color(0.98, 0.98, 0.99))
-		img.fill_rect(Rect2i(0, 22, w, 10), Color(0.42, 0.72, 0.96))
-		img.fill_rect(Rect2i(22, 14, 4, 4), Color(0.96, 0.74, 0.10))
+		img.fill_rect(Rect2i(0, 0, w, 13), Color(0.42, 0.72, 0.96))
+		img.fill_rect(Rect2i(0, 13, w, 14), Color(0.98, 0.98, 0.99))
+		img.fill_rect(Rect2i(0, 27, w, 13), Color(0.42, 0.72, 0.96))
+		img.fill_rect(Rect2i(27, 17, 6, 6), Color(0.96, 0.74, 0.10))
 	return ImageTexture.create_from_image(img)
 
 func _build_main_menu() -> void:
@@ -301,8 +336,8 @@ func _build_in_match_hud() -> void:
 	top_panel.anchor_right = 0.5
 	top_panel.offset_left = -280
 	top_panel.offset_right = 280
-	top_panel.offset_top = 10
-	top_panel.offset_bottom = 62
+	top_panel.offset_top = 8
+	top_panel.offset_bottom = 58
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.08, 0.15, 0.92)
@@ -356,6 +391,27 @@ func _build_in_match_hud() -> void:
 	top_panel.add_child(hbox)
 	hud_overlay.add_child(top_panel)
 
+	# شريط الأخطاء المتراكمة للفوتسال (6 أخطاء = ضربة 10 أمتار)
+	var fouls_panel := PanelContainer.new()
+	fouls_panel.anchor_left = 0.5
+	fouls_panel.anchor_right = 0.5
+	fouls_panel.offset_left = -165
+	fouls_panel.offset_right = 165
+	fouls_panel.offset_top = 60
+	fouls_panel.offset_bottom = 86
+	var f_style := StyleBoxFlat.new()
+	f_style.bg_color = Color(0.05, 0.08, 0.15, 0.84)
+	f_style.set_corner_radius_all(8)
+	fouls_panel.add_theme_stylebox_override("panel", f_style)
+
+	fouls_label = Label.new()
+	fouls_label.text = "FOULS:  0 / 5   -   0 / 5"
+	fouls_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fouls_label.add_theme_font_size_override("font_size", 14)
+	fouls_label.modulate = Color(0.80, 0.90, 1.0)
+	fouls_panel.add_child(fouls_label)
+	hud_overlay.add_child(fouls_panel)
+
 	var menu_btn := Button.new()
 	menu_btn.text = "MENU"
 	menu_btn.focus_mode = Control.FOCUS_NONE
@@ -371,14 +427,14 @@ func _build_in_match_hud() -> void:
 	banner_label = Label.new()
 	banner_label.anchor_left = 0.5
 	banner_label.anchor_right = 0.5
-	banner_label.anchor_top = 0.28
-	banner_label.anchor_bottom = 0.28
-	banner_label.offset_left = -300
-	banner_label.offset_right = 300
+	banner_label.anchor_top = 0.31
+	banner_label.anchor_bottom = 0.31
+	banner_label.offset_left = -310
+	banner_label.offset_right = 310
 	banner_label.offset_top = -38
 	banner_label.offset_bottom = 38
 	banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	banner_label.add_theme_font_size_override("font_size", 46)
+	banner_label.add_theme_font_size_override("font_size", 44)
 	banner_label.modulate = Color(1.0, 0.86, 0.18)
 	banner_label.visible = false
 	hud_overlay.add_child(banner_label)
@@ -388,10 +444,10 @@ func _build_in_match_hud() -> void:
 	countdown_label.anchor_right = 0.5
 	countdown_label.offset_left = -80
 	countdown_label.offset_right = 80
-	countdown_label.offset_top = 68
-	countdown_label.offset_bottom = 104
+	countdown_label.offset_top = 90
+	countdown_label.offset_bottom = 124
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	countdown_label.add_theme_font_size_override("font_size", 26)
+	countdown_label.add_theme_font_size_override("font_size", 24)
 	countdown_label.modulate = Color(1.0, 0.45, 0.25)
 	countdown_label.visible = false
 	hud_overlay.add_child(countdown_label)
@@ -403,7 +459,7 @@ func _build_in_match_hud() -> void:
 	radar.anchor_bottom = 1.0
 	radar.offset_left = -95
 	radar.offset_right = 95
-	radar.offset_top = -108
+	radar.offset_top = -106
 	radar.offset_bottom = -12
 	radar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_overlay.add_child(radar)
@@ -493,7 +549,10 @@ func _build_action_buttons() -> void:
 		if last_attack_mode:
 			input_state.through_just_pressed = true
 		else:
-			input_state.tackle_just_pressed = true
+			input_state.second_man_press = true
+	)
+	through_btn.button_up.connect(func() -> void:
+		input_state.second_man_press = false
 	)
 
 	skill_btn = _make_circle_button("SKILL", Color(0.95, 0.66, 0.10), Vector2(-122, -242), 82)
@@ -562,6 +621,7 @@ func set_action_mode(has_ball: bool) -> void:
 		return
 	last_attack_mode = has_ball
 	if has_ball:
+		input_state.second_man_press = false
 		shoot_btn.text = "SHOOT"
 		pass_btn.text = "PASS"
 		through_btn.text = "THROUGH"
@@ -576,6 +636,13 @@ func set_action_mode(has_ball: bool) -> void:
 
 func update_score(home: int, away: int) -> void:
 	score_label.text = "%d - %d" % [home, away]
+
+func update_fouls(home_f: int, away_f: int) -> void:
+	fouls_label.text = "FOULS:  %d / 5   -   %d / 5" % [home_f, away_f]
+	if home_f >= 5 or away_f >= 5:
+		fouls_label.modulate = Color(1.0, 0.35, 0.25)
+	else:
+		fouls_label.modulate = Color(0.80, 0.90, 1.0)
 
 func update_half(half_num: int) -> void:
 	half_label.text = "1ST" if half_num == 1 else "2ND"
