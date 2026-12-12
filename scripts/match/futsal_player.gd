@@ -2,6 +2,7 @@ class_name FutsalPlayer
 extends CharacterBody3D
 
 signal ball_kicked
+signal foul_committed(offender_team: String, spot: Vector3)
 
 @export var team_id: String = "home"
 @export var role: String = "fixo"
@@ -22,8 +23,14 @@ var kick_cooldown: float = 0.0
 var skill_timer: float = 0.0
 var skill_cooldown: float = 0.0
 var tackle_timer: float = 0.0
+var foul_check_done: bool = false
 var anim_time: float = 0.0
 var match_frozen: bool = false
+
+var is_second_presser: bool = false
+var is_set_piece_taker: bool = false
+var set_piece_inward: Vector3 = Vector3.RIGHT
+var set_piece_ai_delay: float = 0.0
 
 var gk_dive_timer: float = 0.0
 var gk_dive_dir: float = 0.0
@@ -162,7 +169,6 @@ func _build_visuals() -> void:
 	active_ring.visible = is_human_controlled
 	add_child(active_ring)
 
-	# سهم توجيه ذهبي تحت اللاعب المتحكم به
 	aim_arrow = Node3D.new()
 	aim_arrow.position = Vector3(0.0, 0.035, 0.0)
 	aim_arrow.visible = is_human_controlled
@@ -269,6 +275,24 @@ func _physics_process(delta: float) -> void:
 		_animate_body(delta)
 		return
 
+	# وضع تنفيذ التماس أو الركنية بدون الخروج عن الخط
+	if is_set_piece_taker:
+		velocity = Vector3.ZERO
+		if is_human_controlled and current_input.move_vector.length() > 0.15:
+			var aim_3d := Vector3(current_input.move_vector.x, 0.0, current_input.move_vector.y).normalized()
+			if aim_3d.dot(set_piece_inward) > -0.15:
+				facing_dir = aim_3d
+			else:
+				facing_dir = set_piece_inward
+		elif not is_human_controlled:
+			facing_dir = set_piece_inward
+			set_piece_ai_delay -= delta
+			if set_piece_ai_delay <= 0.0:
+				current_input.pass_just_pressed = true
+		_animate_body(delta)
+		_execute_set_piece_kick()
+		return
+
 	if not is_human_controlled:
 		_update_ai_input()
 
@@ -278,6 +302,7 @@ func _physics_process(delta: float) -> void:
 
 	if current_input.tackle_just_pressed and tackle_timer <= 0.0 and role != "gk":
 		tackle_timer = 0.28
+		foul_check_done = false
 		if ball != null:
 			var to_b := Vector3(ball.global_position.x - global_position.x, 0.0, ball.global_position.z - global_position.z)
 			if to_b.length() > 0.15:
@@ -313,8 +338,39 @@ func _physics_process(delta: float) -> void:
 		velocity.y = 0.0
 
 	move_and_slide()
+
+	# إبقاء جميع اللاعبين داخل حدود الملعب ومنع خروجهم وراء اللوحات
+	global_position.x = clampf(global_position.x, -17.65, 17.65)
+	global_position.z = clampf(global_position.z, -8.65, 8.65)
+
 	_animate_body(delta)
 	_interact_with_ball(delta)
+
+func _execute_set_piece_kick() -> void:
+	if ball == null:
+		is_set_piece_taker = false
+		return
+	var triggered := current_input.pass_just_pressed or current_input.through_just_pressed or current_input.shoot_just_pressed
+	if not triggered:
+		return
+
+	is_set_piece_taker = false
+	ball.set_meta("last_team", team_id)
+
+	var best_mate := _find_best_pass_target(true)
+	var kick_dir := set_piece_inward.normalized()
+	var power := 9.8
+	if best_mate != null:
+		var safe_target := best_mate.global_position
+		safe_target.x = clampf(safe_target.x, -15.5, 15.5)
+		safe_target.z = clampf(safe_target.z, -6.8, 6.8)
+		kick_dir = (safe_target - ball.global_position).normalized()
+		power = clampf(ball.global_position.distance_to(safe_target) * 0.85, 8.0, 12.2)
+
+	ball.kick(kick_dir, power, 0.05)
+	right_leg_pivot.rotation.x = -0.70
+	ball_kicked.emit()
+	kick_cooldown = 0.35
 
 func _animate_body(delta: float) -> void:
 	if facing_dir.length() > 0.05:
@@ -352,6 +408,19 @@ func _interact_with_ball(delta: float) -> void:
 	if ball == null or kick_cooldown > 0.0:
 		return
 
+	# التحقق من ارتكاب خطأ عند التدخل القوي على حامل الكرة
+	if tackle_timer > 0.0 and not foul_check_done:
+		for opp in opponents:
+			if opp == null or opp.role == "gk":
+				continue
+			if opp.global_position.distance_to(ball.global_position) < 1.05 and global_position.distance_to(opp.global_position) < 1.15:
+				foul_check_done = true
+				var behind_dot: float = facing_dir.dot(opp.facing_dir)
+				if behind_dot > 0.45 and randf() < 0.32:
+					tackle_timer = 0.0
+					foul_committed.emit(team_id, opp.global_position)
+					return
+
 	var to_ball := ball.global_position - global_position
 	var flat_dist := Vector2(to_ball.x, to_ball.z).length()
 	var max_reach := 1.05
@@ -363,7 +432,6 @@ func _interact_with_ball(delta: float) -> void:
 	if flat_dist <= max_reach and ball.global_position.y <= 1.95:
 		ball.set_meta("last_team", team_id)
 
-		# رمية الحارس السريعة لزميل مفتوح
 		if role == "gk":
 			var target_mate := _find_best_pass_target(true)
 			if target_mate != null:
@@ -376,7 +444,6 @@ func _interact_with_ball(delta: float) -> void:
 			kick_cooldown = 0.55
 			return
 
-		# افتكاك الكرة في الدفاع
 		if tackle_timer > 0.0:
 			tackle_timer = 0.0
 			var poke_dir := facing_dir.normalized()
@@ -386,7 +453,6 @@ func _interact_with_ball(delta: float) -> void:
 			kick_cooldown = 0.30
 			return
 
-		# تسديدة بقوة متغيرة حسب شريط القوة
 		if current_input.shoot_just_pressed:
 			var aim_z := clampf(facing_dir.z * 1.35 + randf_range(-0.20, 0.20), -1.30, 1.30)
 			var goal_target := Vector3(attack_dir_x * 18.0, 0.0, aim_z)
@@ -400,13 +466,12 @@ func _interact_with_ball(delta: float) -> void:
 			kick_cooldown = 0.32
 			return
 
-		# تمريرة بينية في المساحة أمام الزميل
 		if current_input.through_just_pressed:
 			var mate := _find_best_pass_target(false)
 			if mate != null:
 				var space_pos := mate.global_position + Vector3(attack_dir_x * 3.8, 0.0, 0.0)
-				space_pos.x = clampf(space_pos.x, -16.8, 16.8)
-				space_pos.z = clampf(space_pos.z, -7.8, 7.8)
+				space_pos.x = clampf(space_pos.x, -16.5, 16.5)
+				space_pos.z = clampf(space_pos.z, -7.2, 7.2)
 				var pass_dir := (space_pos - ball.global_position).normalized()
 				var dist := ball.global_position.distance_to(space_pos)
 				var pass_power := clampf(dist * 0.90, 8.2, 13.8)
@@ -418,12 +483,11 @@ func _interact_with_ball(delta: float) -> void:
 			kick_cooldown = 0.28
 			return
 
-		# تمريرة قصيرة لقدم الزميل
 		if current_input.pass_just_pressed:
 			var mate := _find_best_pass_target(false)
 			if mate != null:
 				var lead_pos := mate.global_position + Vector3(attack_dir_x * 0.9, 0.0, 0.0)
-				lead_pos.z = clampf(lead_pos.z, -7.4, 7.4)
+				lead_pos.z = clampf(lead_pos.z, -7.0, 7.0)
 				var pass_dir := (lead_pos - ball.global_position).normalized()
 				var dist := ball.global_position.distance_to(lead_pos)
 				var pass_power := clampf(dist * 0.85, 7.4, 12.2)
@@ -436,7 +500,6 @@ func _interact_with_ball(delta: float) -> void:
 			kick_cooldown = 0.28
 			return
 
-		# مراوغة سلسة بالكرة
 		var dribble_offset := 0.85 if skill_timer > 0.0 else 0.72
 		var target_pos := global_position + facing_dir * dribble_offset
 		target_pos.y = 0.19
@@ -473,8 +536,8 @@ func _get_separation_force() -> Vector3:
 		var diff: Vector3 = global_position - mate.global_position
 		diff.y = 0.0
 		var d: float = diff.length()
-		if d > 0.01 and d < 2.4:
-			sep += diff.normalized() * ((2.4 - d) / 2.4)
+		if d > 0.01 and d < 3.4:
+			sep += diff.normalized() * ((3.4 - d) / 3.4) * 1.45
 	return sep
 
 func _update_ai_input() -> void:
@@ -508,6 +571,7 @@ func _update_ai_input() -> void:
 	var team_has_ball := _does_my_team_have_ball()
 	var sep := _get_separation_force()
 
+	# 1. حامل الكرة
 	if dist_to_ball <= 1.15:
 		var dist_to_goal := absf((attack_dir_x * 18.0) - global_position.x)
 		if dist_to_goal < 10.5 and absf(global_position.z) < 5.2:
@@ -515,36 +579,43 @@ func _update_ai_input() -> void:
 			current_input.move_vector = Vector2(attack_dir_x, 0.0)
 			return
 		var open_mate := _find_best_pass_target(true)
-		if open_mate != null and (absf(global_position.z) > 7.2 or randf() < 0.05 * difficulty_mult):
+		if open_mate != null and (absf(global_position.z) > 6.8 or randf() < 0.055 * difficulty_mult):
 			current_input.pass_just_pressed = true
 		var inward_z := -global_position.z * 0.45
-		var to_goal := Vector3(attack_dir_x * 15.5 - global_position.x, 0.0, inward_z).normalized()
+		var to_goal := Vector3(attack_dir_x * 15.0 - global_position.x, 0.0, inward_z).normalized()
 		current_input.move_vector = Vector2(to_goal.x, to_goal.z)
 		current_input.sprint = dist_to_goal > 12.0
 		return
 
-	if is_closest:
+	# 2. لاعب واحد فقط يضغط على الكرة (أو الثاني إذا فعلت زر PRESS)
+	if (is_closest and not team_has_ball) or is_second_presser:
 		var chase := Vector3(ball.global_position.x - global_position.x, 0.0, ball.global_position.z - global_position.z)
-		var desired := chase.normalized() + sep * 0.45 if chase.length() > 0.2 else sep
+		var desired := chase.normalized() + sep * 0.35 if chase.length() > 0.2 else sep
 		current_input.move_vector = Vector2(desired.x, desired.z).normalized() if desired.length() > 0.1 else Vector2.ZERO
-		current_input.sprint = chase.length() > 4.5
+		current_input.sprint = chase.length() > 4.2 or is_second_presser
 		if dist_to_ball < 1.75 and randf() < 0.06 * difficulty_mult:
 			current_input.tackle_just_pressed = true
 		return
 
-	var ball_shift_x := clampf(ball.global_position.x * 0.45, -8.0, 8.0)
-	var tactical_target := home_anchor + Vector3(ball_shift_x + (attack_dir_x * 3.2 if team_has_ball else -attack_dir_x * 2.5), 0.0, ball.global_position.z * 0.25)
-	tactical_target.x = clampf(tactical_target.x, -15.0, 15.0)
-	tactical_target.z = clampf(tactical_target.z, -7.2, 7.2)
+	# 3. بقية اللاعبين يحافظون على مراكزهم ويبتعدون عن التجمع حول الكرة
+	var ball_shift_x := clampf(ball.global_position.x * 0.42, -7.5, 7.5)
+	var tactical_target := home_anchor + Vector3(ball_shift_x + (attack_dir_x * 3.0 if team_has_ball else -attack_dir_x * 2.4), 0.0, ball.global_position.z * 0.22)
+	tactical_target.x = clampf(tactical_target.x, -14.8, 14.8)
+	tactical_target.z = clampf(tactical_target.z, -6.8, 6.8)
 
-	var to_spot := Vector3(tactical_target.x - global_position.x, 0.0, tactical_target.z - global_position.z) + sep * 1.4
-	current_input.move_vector = Vector2(to_spot.x, to_spot.z).normalized() if to_spot.length() > 0.45 else Vector2.ZERO
+	var from_ball := Vector3(global_position.x - ball.global_position.x, 0.0, global_position.z - ball.global_position.z)
+	var ball_avoid := Vector3.ZERO
+	if from_ball.length() > 0.01 and from_ball.length() < 3.6:
+		ball_avoid = from_ball.normalized() * 1.8
+
+	var to_spot := Vector3(tactical_target.x - global_position.x, 0.0, tactical_target.z - global_position.z) + sep + ball_avoid
+	current_input.move_vector = Vector2(to_spot.x, to_spot.z).normalized() if to_spot.length() > 0.5 else Vector2.ZERO
 	current_input.sprint = to_spot.length() > 6.5
 
 func _am_i_closest_outfield_to_ball() -> bool:
 	var my_dist := global_position.distance_to(ball.global_position)
 	for mate in teammates:
-		if mate == self or mate == null or mate.role == "gk" or mate.is_human_controlled:
+		if mate == self or mate == null or mate.role == "gk":
 			continue
 		if mate.global_position.distance_to(ball.global_position) < my_dist:
 			return false
@@ -552,6 +623,6 @@ func _am_i_closest_outfield_to_ball() -> bool:
 
 func _does_my_team_have_ball() -> bool:
 	for mate in teammates:
-		if mate != null and mate.global_position.distance_to(ball.global_position) < 1.6:
+		if mate != null and mate.global_position.distance_to(ball.global_position) < 1.55:
 			return true
 	return false
